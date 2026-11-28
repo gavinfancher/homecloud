@@ -25,7 +25,8 @@
 }
 
 * { box-sizing: border-box; }
-html, body { min-height: 100%; }
+/* No rubber-band bounce past the top or bottom: the page stays put, like an app. */
+html, body { min-height: 100%; overscroll-behavior: none; }
 body {
   margin: 0;
   background: var(--bg);
