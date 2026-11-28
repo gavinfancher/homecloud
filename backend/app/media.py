@@ -80,8 +80,12 @@ OPENSSH_MSI_SHA256 = "788D8643464A01EB63640A2FD746F9ED23D106B5A901A35F88DC8CD40E
 # password, RDP on). Run once at first logon. Its log is C:\Windows\Temp\homecloud-setup.log.
 SETUP_PS1 = r"""Start-Transcript C:\Windows\Temp\homecloud-setup.log
 
-# Answer ping.
-Enable-NetFirewallRule -Name FPS-ICMP4-ERQ-In
+# Answer ping, from anywhere, on every profile. (The built-in rule only covers the Private and
+# Public profiles and the local subnet, so a domain-joined machine never answered the Mac.)
+if (-not (Get-NetFirewallRule -Name Ping-In -ErrorAction SilentlyContinue)) {
+  New-NetFirewallRule -Name Ping-In -DisplayName 'Ping (ICMPv4 echo)' -Direction Inbound -Protocol ICMPv4 `
+    -IcmpType 8 -Action Allow -Profile Any | Out-Null
+}
 
 # IPv4 only: the LAN is 10.0.4.0/24 and nothing uses IPv6.
 Disable-NetAdapterBinding -Name * -ComponentID ms_tcpip6
@@ -119,7 +123,9 @@ if (-not (Get-NetFirewallRule -Name OpenSSH-Server-In-TCP -ErrorAction SilentlyC
   New-NetFirewallRule -Name OpenSSH-Server-In-TCP -DisplayName 'OpenSSH SSH Server (sshd)' `
     -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow
 }
-Enable-NetFirewallRule -Name OpenSSH-Server-In-TCP
+# Server 2025's own rule only covers the Private profile; domain-joined and fresh machines are on
+# Domain or Public.
+Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Enabled True -Profile Any
 
 # Last, the VirtIO guest tools (the virtio-serial driver and the QEMU guest agent), from whatever
 # letter their disc got. When the agent answers, homecloud knows setup is done.

@@ -9,6 +9,24 @@ def test_health_needs_no_login(anon):
     assert anon.get("/readyz").json() == {"status": "ready"}
 
 
+def test_pages_need_no_login(anon):
+    """The pages are public files; the data behind them isn't (the API checks every call)."""
+    for path in ["/", "/instances", "/templates", "/new"]:
+        r = anon.get(path)
+        assert r.status_code == 200 and 'id="app"' in r.text, path
+        assert r.headers["cache-control"] == "no-cache"
+    assert "Sign in" in anon.get("/login").text
+    assert anon.get("/static/app.js").status_code == 200
+    assert anon.get("/nope").status_code == 404
+
+
+def test_node_usage(client, fake_pve):
+    # The test stand-in has no node_usage, like a token without Sys.Audit: no numbers, no error.
+    assert client.get("/api/node").json() == {"node": "pve", "usage": None}
+    fake_pve.node_usage = lambda: {"cpu": 0.25, "cpus": 8, "mem_used": 1, "mem_total": 2, "uptime": 3}
+    assert client.get("/api/node").json()["usage"]["cpus"] == 8
+
+
 def test_api_needs_login(anon):
     assert anon.get("/api/vms").status_code == 401
     assert anon.get("/api/vms", headers={"Authorization": "Bearer nope"}).status_code == 401
