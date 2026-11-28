@@ -209,12 +209,13 @@ def _view(vmid: int | None, live: dict | None, row: dict | None, names: dict[str
         "cores": live.get("maxcpu"), "memory_gb": round(live.get("maxmem", 0) / GB) or None,
         "disk_gb": round(live.get("maxdisk", 0) / GB) or None,
         "ip": f.get("ip"), "protected": f.get("protected", False), "windows": f.get("windows"),
-        "homecloud": row is not None, "state": "ready", "label": None,
+        "homecloud": row is not None, "state": "ready", "label": f.get("os_name"),
     }
     if row:
         view |= {
             "state": row["state"], "step": row["step"], "error": row["error"],
-            "os": row["os"], "windows": row["os"] == "windows", "label": names.get(row["template"]),
+            "os": row["os"], "windows": row["os"] == "windows",
+            "label": f.get("os_name") or names.get(row["template"]),
             "ip": view["ip"] or row["ip"], "created_at": row["created_at"].isoformat(),
             "last_event": row.get("last_event"), "last_level": row.get("last_level"),
         }

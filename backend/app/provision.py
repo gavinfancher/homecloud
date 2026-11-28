@@ -219,7 +219,38 @@ def _record_failure(vm: dict, e: Exception) -> None:
         note(vm, "Proxmox's task log ended with:\n" + "\n".join(task_log), "error")
 
 
+# Ready VMs missing from Proxmox, and how many checks in a row they've been missing.
+_missing: dict[str, int] = {}
+
+
+def forget_deleted() -> None:
+    """A VM homecloud made, then deleted in Proxmox (not through homecloud): drop its row, so the
+    list matches Proxmox. Only `ready` ones (a VM being made may not exist yet, and a failed one is
+    kept to show why), and only once it's missing on two checks in a row, so one odd answer from
+    Proxmox can't wipe anything."""
+    ready = db.vms_in("ready")
+    if not ready:
+        return
+    live = pve.status_by_vmid()  # raises if Proxmox can't be reached: then nothing is dropped
+    gone = {vm["name"] for vm in ready if vm["vmid"] and vm["vmid"] not in live}
+    for name in list(_missing):
+        if name not in gone:
+            del _missing[name]
+    for vm in ready:
+        if vm["name"] not in gone:
+            continue
+        _missing[vm["name"]] = _missing.get(vm["name"], 0) + 1
+        if _missing[vm["name"]] >= 2:
+            log.info("%s: VM %s is gone from Proxmox; forgetting it", vm["name"], vm["vmid"])
+            db.delete_vm_row(vm["name"])
+            del _missing[vm["name"]]
+
+
 def tick() -> None:
+    try:
+        forget_deleted()
+    except Exception:
+        log.warning("couldn't check for VMs deleted in Proxmox", exc_info=True)
     for vm in db.vms_in("creating", "deleting"):
         try:
             if vm["state"] == "deleting":
@@ -251,7 +282,7 @@ def run(stop: threading.Event) -> None:
 
 # ---------- facts about every VM, for the list ----------
 
-# {vmid: {"ip", "protected", "windows"}}, for every VM on the node. Kept in memory: it's only
+# {vmid: {"ip", "os_name", "protected", "windows"}}, for every VM on the node. Kept in memory: it's only
 # for showing, and rebuilt within FACTS_EVERY seconds of a pod starting. Asking a guest agent
 # that isn't running can take several seconds, so this runs on its own thread, not in the
 # request or the worker loop.
@@ -260,14 +291,19 @@ facts: dict[int, dict] = {}
 
 def _facts_for(vmid: int, running: bool) -> dict:
     f = pve.facts(vmid)
-    ip = pve.lan_ip(vmid) if running and f["agent"] else None
-    return {"ip": ip, "protected": f["protected"], "windows": f["windows"]}
+    ask = running and f["agent"]
+    return {"ip": pve.lan_ip(vmid) if ask else None, "os_name": pve.os_name(vmid) if ask else None,
+            "protected": f["protected"], "windows": f["windows"]}
 
 
 def refresh_facts() -> None:
     vms = pve.status_by_vmid()
     with ThreadPoolExecutor(8) as pool:
         found = dict(zip(vms, pool.map(lambda v: _safe_facts(v, vms[v].get("status") == "running"), vms)))
+    for vmid, f in found.items():
+        # A stopped VM's agent can't answer; keep the OS name from when it was running.
+        if f is not None and not f.get("os_name"):
+            f["os_name"] = facts.get(vmid, {}).get("os_name")
     facts.clear()
     facts.update({vmid: f for vmid, f in found.items() if f is not None})
 

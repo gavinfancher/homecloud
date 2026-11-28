@@ -201,59 +201,66 @@ function greeting(vms) {
 function renderOverview() {
   if (!list) return;
   const vms = list.vms;
+  const count = k => vms.filter(v => kind(v) === k).length;
   $('greeting').textContent = greeting(vms);
+  $('greeting-sub').textContent = list.proxmox
+    ? `Every VM on ${cfg ? cfg.proxmox_node : 'the node'}, whoever made it. Refreshes on its own.`
+    : 'Showing what homecloud last knew. Power states may be out of date.';
 
-  // What's happening: the newest step of anything being made or deleted.
+  // Stat tiles.
+  $('stat-running').textContent = count('running');
+  $('stat-running-sub').textContent = `of ${plural(vms.length, 'VM')}`;
+  $('stat-stopped').textContent = count('stopped') + count('bad');
   const busy = vms.filter(isBusy);
-  if (busy.length) {
-    const vm = busy[0];
-    $('activity-title').textContent = `${vm.name}: ${status(vm).slice(1).filter(t => typeof t === 'string').join('')}`;
-    $('activity-text').textContent = vm.last_event || 'Starting…';
+  $('stat-busy').textContent = busy.length;
+  $('stat-busy-sub').textContent = busy.length
+    ? `${busy[0].name}: ${busy[0].last_event || 'starting'}`
+    : 'Nothing being made or deleted';
+  if (usage) {
+    $('stat-cpu').textContent = `${Math.round(usage.cpu * 100)}%`;
+    $('stat-cpu-sub').textContent = `of ${usage.cpus} threads · ${(usage.mem_used / GB).toFixed(0)} / ${(usage.mem_total / GB).toFixed(0)} GB memory`;
   } else {
-    $('activity-title').textContent = 'Nothing in progress';
-    $('activity-text').textContent = 'New and deleted VMs show their latest step here.';
+    $('stat-cpu').textContent = '–';
+    $('stat-cpu-sub').textContent = usage === null ? 'Node status unavailable' : 'Loading…';
   }
 
-  // The fleet: one square per VM, in VM ID order, then empty slots to fill out the row.
-  $('fleet-badge').textContent = plural(vms.length, 'VM');
-  const count = k => vms.filter(v => kind(v) === k).length;
-  const parts = [[count('running'), 'running'], [count('stopped'), 'stopped'], [count('busy'), 'in progress'],
-    [count('bad'), 'failed']].filter(([n], i) => n || i < 2).map(([n, word]) => `${n} ${word}`);
-  $('fleet-desc').textContent = vms.length
-    ? `${parts.join(', ')}. One square per VM; hover for its name.`
-    : 'Every VM on the node, one square each.';
-  const slots = Math.max(32, Math.ceil(vms.length / 16) * 16);
-  $('fleet').replaceChildren(...vms.map(v => el('i', { class: kind(v), title: `${v.name} · VM ${v.vmid ?? '…'}` })),
-    ...Array.from({ length: slots - vms.length }, () => el('i', { class: 'slot' })));
+  // Fleet: a tile per VM, in VM ID order.
+  $('fleet').replaceChildren(...(vms.length
+    ? vms.map(v => {
+      const [dot, ...text] = status(v);
+      return el('a', { href: '/instances', 'data-link': '', title: text.filter(t => typeof t === 'string').join('') },
+        el('span', { class: 'dot ' + dot }),
+        el('b', {}, v.name),
+        el('small', {}, [v.vmid && `VM ${v.vmid}`, v.ip].filter(Boolean).join(' · ') || osText(v)));
+    })
+    : [el('div', { class: 'empty' }, 'No VMs yet.')]));
 
   // Capacity: what running VMs are given, against the node's size when we know it.
   const on = vms.filter(v => v.power === 'running');
   const cores = on.reduce((n, v) => n + (v.cores || 0), 0), mem = on.reduce((n, v) => n + (v.memory_gb || 0), 0);
-  const meters = $('meters');
   if (usage) {
     const totalMem = Math.round(usage.mem_total / GB);
-    $('capacity-desc').textContent = 'vCPUs and memory given to running VMs, against what the node has. vCPUs can be overcommitted; memory shouldn’t be.';
-    meters.replaceChildren(
-      usageLine('vCPUs', `${cores} / ${usage.cpus}`, cores / usage.cpus, 24),
-      usageLine('Memory', `${mem} / ${totalMem} GB`, mem / totalMem, 24));
+    $('capacity-desc').textContent = 'Given to running VMs, against the node. vCPUs can be overcommitted; memory shouldn’t be.';
+    $('meters').replaceChildren(
+      usageLine('vCPUs', `${cores} / ${usage.cpus}`, cores / usage.cpus, 32),
+      usageLine('Memory', `${mem} / ${totalMem} GB`, mem / totalMem, 32));
   } else {
-    $('capacity-desc').textContent = 'vCPUs and memory given to running VMs. The node’s own size shows up once homecloud can read it.';
-    meters.replaceChildren(
+    $('capacity-desc').textContent = 'Given to running VMs. The node’s size shows once homecloud can read it.';
+    $('meters').replaceChildren(
       el('div', { class: 'usage-label' }, el('span', {}, 'vCPUs'), el('b', {}, String(cores))),
       el('div', { class: 'usage-label' }, el('span', {}, 'Memory'), el('b', {}, `${mem} GB`)));
   }
 }
 
-function renderTemplatePeek() {
+const tplIcon = t => t.kind === 'windows' ? 'windows' : 'server';
+
+function renderLaunch() {
   if (!cfg) return;
-  $('tpl-badge').textContent = String(cfg.templates.length);
-  $('tpl-peek').replaceChildren(...cfg.templates.map(t =>
-    el('div', {}, el('span', {}, t.label), el('span', {}, `${t.cores} vCPU · ${t.memory_gb} GB · ${t.disk_gb} GB`))));
-  const ubuntu = cfg.templates.find(t => t.kind === 'ubuntu');
-  if (ubuntu) {
-    $('hero-quick').setAttribute('href', `/new?template=${encodeURIComponent(ubuntu.id)}`);
-    $('hero-quick').querySelector('strong').textContent = `Quickest: ${ubuntu.label}`;
-  }
+  $('launch').replaceChildren(...cfg.templates.map(t =>
+    el('a', { href: `/new?template=${encodeURIComponent(t.id)}`, 'data-link': '' },
+      px(tplIcon(t), 22),
+      el('span', {}, el('b', {}, t.label), el('small', {}, `${t.cores} vCPU · ${t.memory_gb} GB · ${t.disk_gb} GB`)),
+      el('em', {}, 'Create →'))));
 }
 
 // ---------- instances ----------
@@ -316,8 +323,7 @@ function osText(vm) {
 }
 
 function osIcon(vm) {
-  if (vm.windows) return 'windows';
-  return vm.os === 'ubuntu' ? 'ubuntu' : 'server';
+  return vm.windows ? 'windows' : 'server';
 }
 
 function ipLine(vm) {
@@ -417,7 +423,7 @@ function render() {
   renderSidebar();
   renderUsage();
   const view = currentView();
-  if (view === 'overview') { renderOverview(); renderTemplatePeek(); }
+  if (view === 'overview') { renderOverview(); renderLaunch(); }
   if (view === 'instances') renderInstances();
 }
 
@@ -473,7 +479,7 @@ function chooseTemplate(id) {
 function buildForm(want) {
   $('template-choices').replaceChildren(...cfg.templates.map(t =>
     el('button', { class: 'choice', type: 'button', 'data-value': t.id, onclick: () => chooseTemplate(t.id) },
-      px(t.kind === 'windows' ? 'windows' : 'ubuntu', 34),
+      px(tplIcon(t), 34),
       el('span', {}, el('strong', {}, t.label), el('small', {}, `${t.cores} vCPU · ${t.memory_gb} GB · ${t.disk_gb} GB`)))));
   chooseTemplate(want || tpl || cfg.templates[0].id);
   $('create-error').hidden = true;
@@ -519,7 +525,7 @@ function templateForm(t) {
   const err = el('span', { class: 'error-text', hidden: '' });
   const win = t.kind === 'windows';
   const form = el('form', { class: 'template panel', autocomplete: 'off' },
-    el('div', { class: 'template-head' }, px(win ? 'windows' : 'ubuntu', 22),
+    el('div', { class: 'template-head' }, px(tplIcon(t), 22),
       el('strong', {}, t.label), el('small', {}, t.id)),
     el('div', { class: 'row' },
       field('Name', el('input', { name: 'label', type: 'text', value: t.label, maxlength: 40, required: '' })),

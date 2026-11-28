@@ -25,10 +25,14 @@ One image, the app standard from homek8s (`docs/app-standard.md`): FastAPI serve
 `/api` and the pages at everything else, so the browser talks to one origin (no CORS). One
 replica, `Recreate` deploys, secrets from Infisical, deploys by Argo CD from git.
 
-The UI is a dashboard: an **Overview** (what's running, what's being made, every VM as a square,
-vCPUs and memory given out against the node's size), **Instances** (the full list, with power
-buttons and each VM's log), **Templates**, and **New VM**. The sidebar shows the node's live CPU and
-memory, and whether Proxmox is answering.
+The UI is a dashboard: an **Overview** (counts of running, stopped and in-progress VMs, the node's
+CPU, a tile per VM, one-click launch per template, and vCPUs and memory given out against the
+node's size), **Instances** (the full list, with power buttons and each VM's log), **Templates**, and
+**New VM**. The sidebar shows the node's live CPU and memory, and whether Proxmox is answering.
+
+Each VM's OS name ("Ubuntu 26.04.1 LTS", "Windows Server 2025 Standard") comes from its guest agent.
+A VM homecloud made and you then delete in the Proxmox UI drops out of homecloud within about ten
+seconds: the worker forgets a `ready` VM once it's missing from Proxmox on two checks in a row.
 
 ## What happens when you click Create
 

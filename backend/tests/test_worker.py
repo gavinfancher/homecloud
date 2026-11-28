@@ -132,6 +132,42 @@ def test_facts_cover_every_vm(anon, fake_pve):
     fake_pve.vms[600] = {"name": "dc01", "status": "running", "protected": True, "windows": True}
     fake_pve.vms[504] = {"name": "k8s-cp", "status": "stopped"}
     fake_pve.agent_ip = "10.0.4.200"
+    fake_pve.os_name = lambda vmid: "Windows Server 2025 Standard"
     provision.refresh_facts()
-    assert provision.facts[600] == {"ip": "10.0.4.200", "protected": True, "windows": True}
+    assert provision.facts[600] == {"ip": "10.0.4.200", "os_name": "Windows Server 2025 Standard",
+                                    "protected": True, "windows": True}
     assert provision.facts[504]["ip"] is None  # stopped: the agent isn't asked
+
+    # Stopped later: the agent can't answer, but the OS name it gave is kept.
+    fake_pve.vms[600]["status"] = "stopped"
+    provision.refresh_facts()
+    assert provision.facts[600]["os_name"] == "Windows Server 2025 Standard"
+
+
+def test_forgets_vms_deleted_in_proxmox(anon, fake_pve):
+    """Deleted in the Proxmox UI, not homecloud: the row goes, but only on the second check."""
+    db.add_vm("gone", "ubuntu", 2, 4096, 40, vmid=710)
+    db.update_vm("gone", state="ready", step="done")
+    db.add_vm("here", "ubuntu", 2, 4096, 40, vmid=711)
+    db.update_vm("here", state="ready", step="done")
+    fake_pve.vms[711] = {"name": "here", "status": "running"}
+    db.add_vm("making", "ubuntu", 2, 4096, 40)  # no VM yet: must be left alone
+
+    provision.forget_deleted()
+    assert db.get_vm("gone") is not None  # one miss isn't enough
+    provision.forget_deleted()
+    assert db.get_vm("gone") is None
+    assert db.get_vm("here") is not None and db.get_vm("making") is not None
+
+
+def test_forgets_nothing_when_proxmox_is_down(anon, fake_pve, monkeypatch):
+    db.add_vm("web1", "ubuntu", 2, 4096, 40, vmid=710)
+    db.update_vm("web1", state="ready", step="done")
+
+    def down():
+        raise RuntimeError("no route to host")
+
+    monkeypatch.setattr(fake_pve, "status_by_vmid", down)
+    for _ in range(3):
+        provision.tick()
+    assert db.get_vm("web1") is not None

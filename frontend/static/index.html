@@ -50,67 +50,62 @@
 
     <!-- Overview -->
     <section class="view" data-view="overview">
-      <h1 class="greeting" id="greeting">&nbsp;</h1>
-
-      <div class="hero-grid">
-        <article class="hero hero-accent">
-          <span class="hero-art" data-px="newvm" data-px-size="150"></span>
-          <h2>New VM</h2>
-          <a class="pill pill-dark" href="/new" data-link>Create a VM</a>
-          <a class="hero-row" href="/new?template=ubuntu" data-link id="hero-quick">
-            <span class="hero-row-icon" data-px="bolt" data-px-size="40"></span>
-            <span class="hero-row-text">
-              <strong>Quickest: Ubuntu 26.04</strong>
-              <span>Running with a LAN address in about two minutes. Sign in with your SSH key.</span>
-            </span>
-            <span class="arrow">→</span>
-          </a>
-        </article>
-
-        <article class="hero">
-          <span class="hero-art hero-art-dim" data-px="rack" data-px-size="150"></span>
-          <h2>Instances</h2>
-          <a class="pill pill-light" href="/instances" data-link>View all</a>
-          <a class="hero-row" href="/instances" data-link>
-            <span class="hero-row-icon" data-px="pulse" data-px-size="40"></span>
-            <span class="hero-row-text">
-              <strong id="activity-title">Nothing in progress</strong>
-              <span id="activity-text">New and deleted VMs show their latest step here.</span>
-            </span>
-            <span class="arrow">→</span>
-          </a>
-        </article>
+      <div class="page-head">
+        <div>
+          <h1 id="greeting">&nbsp;</h1>
+          <p id="greeting-sub">Every VM on the node, from Proxmox.</p>
+        </div>
+        <a class="pill pill-accent" href="/new" data-link>New VM</a>
       </div>
 
-      <a class="wide" href="/instances" data-link>
-        <span class="wide-icon" data-px="grid" data-px-size="64"></span>
-        <span class="wide-text">
-          <span class="wide-title">Fleet <span class="badge" id="fleet-badge">…</span></span>
-          <span class="wide-desc" id="fleet-desc">Every VM on the node, one square each.</span>
-        </span>
-        <span class="fleet" id="fleet" aria-hidden="true"></span>
-        <span class="arrow">→</span>
-      </a>
-
-      <div class="wide wide-static">
-        <span class="wide-icon" data-px="bars" data-px-size="64"></span>
-        <span class="wide-text">
-          <span class="wide-title">Capacity</span>
-          <span class="wide-desc" id="capacity-desc">What the VMs are given, against what the node has.</span>
-        </span>
-        <span class="meters" id="meters"></span>
-        <span class="arrow arrow-blank"></span>
+      <div class="stats">
+        <div class="stat">
+          <span class="stat-label"><span class="dot ok"></span>Running</span>
+          <span class="stat-value" id="stat-running">–</span>
+          <span class="stat-sub" id="stat-running-sub">&nbsp;</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label"><span class="dot"></span>Stopped</span>
+          <span class="stat-value" id="stat-stopped">–</span>
+          <span class="stat-sub">Start them from Instances</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label"><span class="dot busy"></span>In progress</span>
+          <span class="stat-value" id="stat-busy">–</span>
+          <span class="stat-sub" id="stat-busy-sub">&nbsp;</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label"><span data-px="chip" data-px-size="12"></span>Node CPU</span>
+          <span class="stat-value" id="stat-cpu">–</span>
+          <span class="stat-sub" id="stat-cpu-sub">&nbsp;</span>
+        </div>
       </div>
 
-      <a class="wide" href="/templates" data-link>
-        <span class="wide-icon" data-px="layers" data-px-size="64"></span>
-        <span class="wide-text">
-          <span class="wide-title">Templates <span class="badge" id="tpl-badge">…</span></span>
-          <span class="wide-desc">What New VM starts from. Edit default sizes, and the ISO and edition for Windows.</span>
-        </span>
-        <span class="tpl-peek" id="tpl-peek"></span>
-        <span class="arrow">→</span>
-      </a>
+      <div class="ov-grid">
+        <div class="panel card">
+          <div class="card-head">
+            <h2>Fleet</h2>
+            <a href="/instances" data-link>All instances →</a>
+          </div>
+          <div class="fleet" id="fleet"></div>
+        </div>
+
+        <div class="panel card">
+          <div class="card-head">
+            <h2>Quick launch</h2>
+            <a href="/templates" data-link>Templates →</a>
+          </div>
+          <div class="launch" id="launch"></div>
+        </div>
+      </div>
+
+      <div class="panel card">
+        <div class="card-head">
+          <h2>Capacity</h2>
+          <span class="card-note" id="capacity-desc">Given to running VMs, against what the node has.</span>
+        </div>
+        <div class="meters" id="meters"></div>
+      </div>
     </section>
 
     <!-- Instances -->

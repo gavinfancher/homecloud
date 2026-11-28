@@ -32,6 +32,7 @@ def anon():
     auth._failures.clear()
     from app import provision
     provision.facts.clear()
+    provision._missing.clear()
     return TestClient(main.app)
 
 
@@ -116,6 +117,9 @@ class FakePve:
 
     def lan_ip(self, vmid):
         return self.agent_ip
+
+    def os_name(self, vmid):
+        return None
 
     def eject(self, vmid, *drives):
         for d in drives:

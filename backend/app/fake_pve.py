@@ -131,6 +131,13 @@ def reboot(vmid: int) -> None:
         _vms[vmid]["started"] = time.time()
 
 
+def os_name(vmid: int) -> str | None:
+    v = _vms.get(vmid)
+    if not v or v["status"] != "running":
+        return None
+    return "Windows Server 2025 Standard" if v["os"] == "windows" else "Ubuntu 26.04.1 LTS"
+
+
 def lan_ip(vmid: int) -> str | None:
     with _lock:
         vm = _vms.get(vmid)

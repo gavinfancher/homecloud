@@ -133,6 +133,19 @@ def free_vmid(start: int, also_taken: set[int]) -> int:
     raise PveError(f"No free VM id from {start}")
 
 
+def os_name(vmid: int) -> str | None:
+    """What the guest agent says the OS is ("Ubuntu 26.04.1 LTS"). None if the agent isn't answering.
+    Windows 11 still calls itself "Windows 10" here (its kernel is 10.0), so fix that by version."""
+    try:
+        info = qemu(vmid).agent("get-osinfo").get()["result"]
+    except Exception:
+        return None
+    name = info.get("pretty-name") or info.get("name")
+    if name and info.get("id") == "mswindows" and info.get("version-id") == "11":
+        name = name.replace("Windows 10", "Windows 11")
+    return name
+
+
 def lan_ip(vmid: int) -> str | None:
     """The VM's LAN IPv4, from the guest agent. None if the agent isn't answering yet."""
     try:
