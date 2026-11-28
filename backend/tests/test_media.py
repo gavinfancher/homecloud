@@ -51,7 +51,9 @@ def test_windows_answer_is_valid_xml_with_escaped_password():
 def test_windows_setup_script():
     ps1 = read_iso(media.windows_answer("ws01", 1))["homecloud-setup.ps1"]
     assert "-Value @('ssh-ed25519 AAAAtest test@laptop')" in ps1  # the same keys as Ubuntu
-    for part in ("FPS-ICMP4-ERQ-In", "OpenSSH.Server", "administrators_authorized_keys", "DefaultShell",
+    assert media.OPENSSH_MSI_URL in ps1 and media.OPENSSH_MSI_SHA256 in ps1 and "{" + "openssh" not in ps1
+    assert "Add-WindowsCapability -Online" not in ps1  # Windows Update: far too slow on a fresh install
+    for part in ("FPS-ICMP4-ERQ-In", "msiexec", "administrators_authorized_keys", "DefaultShell",
                  "virtio-win-guest-tools.exe"):
         assert part in ps1
     # The guest tools go last: the agent answering is how homecloud knows setup is done.

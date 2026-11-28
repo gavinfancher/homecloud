@@ -71,6 +71,11 @@ def ubuntu_seed(hostname: str) -> bytes:
 
 TIMEZONE = "Central Standard Time"
 
+# Win32-OpenSSH, Microsoft's build, pinned and checked by hash.
+OPENSSH_MSI_URL = ("https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.4.0.0p1-Preview/"
+                   "OpenSSH-Win64-v10.4.0.0.msi")
+OPENSSH_MSI_SHA256 = "788D8643464A01EB63640A2FD746F9ED23D106B5A901A35F88DC8CD40E446AC9"
+
 # The base config every Windows VM gets, on top of what autounattend.xml does (Administrator
 # password, RDP on). Run once at first logon. Its log is C:\Windows\Temp\homecloud-setup.log.
 SETUP_PS1 = r"""Start-Transcript C:\Windows\Temp\homecloud-setup.log
@@ -78,15 +83,28 @@ SETUP_PS1 = r"""Start-Transcript C:\Windows\Temp\homecloud-setup.log
 # Answer ping.
 Enable-NetFirewallRule -Name FPS-ICMP4-ERQ-In
 
+# Progress bars make downloads crawl in Windows PowerShell.
+$ProgressPreference = 'SilentlyContinue'
+
 # OpenSSH Server, signed in to as Administrator with the same keys as the Ubuntu VMs, landing in
-# PowerShell. Server 2025 ships it; Windows 11 fetches it from Windows Update.
-$cap = 'OpenSSH.Server~~~~0.0.1.0'
-if ((Get-WindowsCapability -Online -Name $cap).State -ne 'Installed') { Add-WindowsCapability -Online -Name $cap }
+# PowerShell. Server 2025 ships it. Windows 11 gets Microsoft's MSI from GitHub, which takes
+# seconds; the optional feature (Add-WindowsCapability) goes through Windows Update, which on a
+# fresh install can take half an hour.
+if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+  $msi = "$env:TEMP\openssh.msi"
+  Invoke-WebRequest -UseBasicParsing -Uri '{openssh_url}' -OutFile $msi
+  if ((Get-FileHash $msi -Algorithm SHA256).Hash -eq '{openssh_sha256}') {
+    Start-Process msiexec.exe -Wait -ArgumentList '/i', $msi, '/qn'
+  } else {
+    Write-Warning 'The OpenSSH MSI does not match its checksum; not installing it'
+  }
+}
 Set-Service sshd -StartupType Automatic
 Start-Service sshd
 $keys = "$env:ProgramData\ssh\administrators_authorized_keys"
 Set-Content -Path $keys -Encoding ascii -Value @({keys})
 icacls $keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'
+if (-not (Test-Path HKLM:\SOFTWARE\OpenSSH)) { New-Item -Path HKLM:\SOFTWARE\OpenSSH | Out-Null }
 New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -PropertyType String -Force `
   -Value "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 if (-not (Get-NetFirewallRule -Name OpenSSH-Server-In-TCP -ErrorAction SilentlyContinue)) {
@@ -114,7 +132,8 @@ _RUN_SETUP = (
 
 def setup_ps1() -> str:
     keys = ", ".join("'" + k.replace("'", "''") + "'" for k in config.SSH_KEYS)
-    return SETUP_PS1.replace("{keys}", keys)
+    return (SETUP_PS1.replace("{keys}", keys).replace("{openssh_url}", OPENSSH_MSI_URL)
+            .replace("{openssh_sha256}", OPENSSH_MSI_SHA256))
 
 AUTOUNATTEND = """<?xml version="1.0" encoding="utf-8"?>
 <!-- Windows 11 or Server 2025, unattended. Built by homecloud from backend/app/media.py. -->
