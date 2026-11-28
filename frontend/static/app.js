@@ -134,6 +134,7 @@ function show() {
     $('name').focus();
   }
   if (view === 'templates' && cfg) buildTemplates();
+  if (view === 'instances') selected = selectedFromUrl();
   render();
 }
 
@@ -228,7 +229,7 @@ function renderOverview() {
   $('fleet').replaceChildren(...(vms.length
     ? vms.map(v => {
       const [dot, ...text] = status(v);
-      return el('a', { href: '/instances', 'data-link': '', title: text.filter(t => typeof t === 'string').join('') },
+      return el('a', { href: `/instances?vm=${encodeURIComponent(key(v))}`, 'data-link': '', title: text.filter(t => typeof t === 'string').join('') },
         el('span', { class: 'dot ' + dot }),
         el('b', {}, v.name),
         el('small', {}, [v.vmid && `VM ${v.vmid}`, v.ip].filter(Boolean).join(' · ') || osText(v)));
@@ -264,9 +265,33 @@ function renderLaunch() {
 }
 
 // ---------- instances ----------
+//
+// A compact list; click a VM to open its details on the right (or over the page, on a narrow
+// screen). The open VM is in the URL (/instances?vm=504), so a link or a refresh keeps it open.
 
-// Open log panels, by VM ID. A panel stays open across refreshes and only fetches what's new.
-const logs = new Map();
+let selected = null;  // the open VM's key (its VM ID, or its name before it has one)
+let log = null;       // the open VM's log: { key, after, lines, body }
+
+const key = vm => String(vm.vmid ?? vm.name);
+const selectedFromUrl = () => new URLSearchParams(location.search).get('vm');
+
+function select(k) {
+  selected = k;
+  history.replaceState(null, '', `/instances?vm=${encodeURIComponent(k)}`);
+  renderInstances();
+}
+
+function closeDetail() {
+  selected = null; log = null;
+  if (currentView() === 'instances') history.replaceState(null, '', '/instances');
+  renderInstances();
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && selected && currentView() === 'instances') closeDetail();
+});
+
+// ---------- the log ----------
 
 function logLine(e) {
   const t = new Date(e.at);
@@ -279,21 +304,17 @@ function logText(l) {
   return l.lines.map(e => `${e.at}  ${e.level.toUpperCase().padEnd(5)}  ${e.message}`).join('\n');
 }
 
-function openLog(vmid, name) {
-  const body = el('div', { class: 'log-body', role: 'log' }, el('div', { class: 'log-empty' }, 'Loading…'));
-  const l = { after: 0, lines: [], body, scroll: null };
-  const copy = el('button', { class: 'btn', type: 'button', onclick: async e => {
-    await copyText(`homecloud log for ${name}\n` + logText(l));
-    e.target.textContent = 'Copied'; setTimeout(() => { e.target.textContent = 'Copy log'; }, 1500);
-  } }, 'Copy log');
-  l.panel = el('div', { class: 'vm-log' },
-    el('div', { class: 'log-head' }, el('span', { class: 'label' }, `Log · ${name}`), copy), body);
-  logs.set(vmid, l);
+function newLog(vm) {
+  log = { key: key(vm), vmid: vm.vmid, name: vm.name, after: 0, lines: [],
+    body: el('div', { class: 'log-body', role: 'log' }, el('div', { class: 'log-empty' }, 'Loading…')) };
+  loadLog().catch(() => {});
 }
 
-async function loadLog(vmid) {
-  const l = logs.get(vmid);
-  const { events } = await auth.api(`/api/vms/${vmid}/events?after=${l.after}`);
+async function loadLog() {
+  const l = log;
+  if (!l || !l.vmid) return;
+  const { events } = await auth.api(`/api/vms/${l.vmid}/events?after=${l.after}`);
+  if (log !== l) return;  // switched VMs meanwhile
   if (!events.length) {
     if (!l.lines.length) l.body.replaceChildren(el('div', { class: 'log-empty' }, 'Nothing logged yet.'));
     return;
@@ -304,6 +325,8 @@ async function loadLog(vmid) {
   l.after = events[events.length - 1].id;
   if (atBottom) b.scrollTop = b.scrollHeight;  // follow along, unless you've scrolled up to read
 }
+
+// ---------- actions ----------
 
 async function act(button, fn) {
   button.disabled = true;
@@ -326,14 +349,10 @@ function osIcon(vm) {
   return vm.windows ? 'windows' : 'server';
 }
 
-function ipLine(vm) {
-  if (!vm.ip) return null;
-  // How to get in, for the VMs homecloud made (it knows their accounts).
-  const how = !vm.homecloud ? null
-    : vm.os === 'ubuntu' ? `ssh ubuntu@${vm.ip}` : `RDP or ssh Administrator@${vm.ip}`;
-  return el('div', { class: 'vm-ip' },
-    el('span', { class: 'mono' }, vm.ip), copyButton(vm.ip, 'Copy IP'),
-    how && el('span', { class: 'vm-connect' }, how));
+// How to get in, for the VMs homecloud made (it knows their accounts).
+function connectCommand(vm) {
+  if (!vm.ip || !vm.homecloud) return null;
+  return vm.os === 'ubuntu' ? `ssh ubuntu@${vm.ip}` : `ssh Administrator@${vm.ip}`;
 }
 
 // The VM's page in the Proxmox UI. The hash is Proxmox's own "which resource is selected" state.
@@ -341,51 +360,82 @@ function proxmoxUrl(vm) {
   return `${cfg.proxmox_ui}/#v1:0:=qemu%2F${vm.vmid}:4:::::::`;
 }
 
-function vmRow(vm) {
-  const [dot, ...text] = status(vm);
-  const actions = [];
+function actions(vm) {
+  const out = [];
   if (vm.state === 'ready' && vm.power) {
-    if (vm.power === 'running') actions.push(powerButton(vm, 'shutdown', 'Shut down'), powerButton(vm, 'reboot', 'Reboot'));
-    else actions.push(powerButton(vm, 'start', 'Start'));
+    if (vm.power === 'running') out.push(powerButton(vm, 'shutdown', 'Shut down'), powerButton(vm, 'reboot', 'Reboot'));
+    else out.push(powerButton(vm, 'start', 'Start'));
   }
   if (vm.vmid && vm.power && cfg) {
-    actions.push(el('a', { class: 'btn', target: '_blank', rel: 'noopener', href: proxmoxUrl(vm),
+    out.push(el('a', { class: 'btn', target: '_blank', rel: 'noopener', href: proxmoxUrl(vm),
       title: `VM ${vm.vmid} in the Proxmox UI` }, 'Proxmox ↗'));
   }
-  if (vm.homecloud) {
-    const open = logs.has(vm.vmid);
-    actions.push(el('button', { class: 'btn', type: 'button', 'aria-expanded': String(open), onclick: () => {
-      if (open) logs.delete(vm.vmid); else openLog(vm.vmid, vm.name);
-      refresh();
-    } }, open ? 'Hide log' : 'Log'));
-  }
   if (vm.protected) {
-    actions.push(el('button', { class: 'btn', type: 'button', disabled: '',
+    out.push(el('button', { class: 'btn', type: 'button', disabled: '',
       title: 'Protection is on in Proxmox (Options → Protection)' }, 'Protected'));
   } else if (vm.state !== 'deleting') {
-    actions.push(el('button', { class: 'btn danger', type: 'button', onclick: e => {
+    out.push(el('button', { class: 'btn danger', type: 'button', onclick: e => {
       if (confirm(`Delete ${vm.name} (VM ${vm.vmid})? Its disks are deleted too. This can't be undone.`)) {
         act(e.target, () => auth.api(`/api/vms/${vm.vmid}`, { method: 'DELETE' }));
       }
     } }, 'Delete'));
   }
+  return out;
+}
 
-  const sub = [osText(vm), vm.vmid && `VM ${vm.vmid}`].filter(Boolean).join(' · ');
-  return el('div', { class: 'vm' },
-    el('div', { class: 'vm-os' }, PIXELS.svg(osIcon(vm), 22)),
-    el('div', {},
-      el('div', { class: 'vm-name' }, vm.name),
-      el('div', { class: 'vm-sub' }, sub),
-      ipLine(vm),
+// ---------- the list and the panel ----------
+
+function vmRow(vm) {
+  const [dot, ...text] = status(vm);
+  const k = key(vm);
+  return el('button', { class: 'vm', type: 'button', 'aria-pressed': String(k === selected),
+    onclick: () => k === selected ? closeDetail() : select(k) },
+    el('span', { class: 'vm-os' }, PIXELS.svg(osIcon(vm), 20)),
+    el('span', { class: 'vm-main' }, el('span', { class: 'vm-name' }, vm.name), el('span', { class: 'vm-sub' }, osText(vm))),
+    el('span', { class: 'vm-ip' }, vm.ip || ''),
+    el('span', { class: 'vm-status' }, el('span', { class: 'dot ' + dot }), el('span', {}, text)),
+    el('span', { class: 'chev', 'aria-hidden': 'true' }, '›'));
+}
+
+function fact(label, ...value) {
+  return [el('dt', {}, label), el('dd', {}, ...value)];
+}
+
+function detail(vm) {
+  const [dot, ...text] = status(vm);
+  const how = connectCommand(vm);
+  const made = vm.homecloud
+    ? 'homecloud' + (vm.created_at ? `, ${new Date(vm.created_at).toLocaleDateString([], { dateStyle: 'medium' })}` : '')
+    : 'Proxmox, not homecloud';
+  const copyLog = el('button', { class: 'btn', type: 'button', onclick: async e => {
+    await copyText(`homecloud log for ${vm.name}\n` + logText(log));
+    e.target.textContent = 'Copied'; setTimeout(() => { e.target.textContent = 'Copy log'; }, 1500);
+  } }, 'Copy log');
+
+  return el('aside', { class: 'detail panel', 'aria-label': `${vm.name} details` },
+    el('div', { class: 'detail-head' },
+      el('span', { class: 'detail-icon' }, PIXELS.svg(osIcon(vm), 28)),
+      el('div', {}, el('h2', {}, vm.name), el('div', { class: 'vm-sub' }, osText(vm) || 'Unknown OS')),
+      el('button', { class: 'detail-close', type: 'button', 'aria-label': 'Close', onclick: closeDetail }, '×')),
+    el('div', { class: 'detail-status' }, el('span', { class: 'dot ' + dot }), el('span', {}, text)),
+    vm.error && el('div', { class: 'vm-error' }, vm.error),
+    !vm.error && vm.last_event && isBusy(vm) && el('div', { class: 'vm-last' }, vm.last_event),
+    el('div', { class: 'detail-actions' }, actions(vm)),
+    el('dl', { class: 'facts' },
+      fact('IP address', ...(vm.ip ? [el('span', { class: 'mono' }, vm.ip), copyButton(vm.ip, 'Copy IP')]
+        : [el('span', { class: 'muted' }, vm.power === 'running' ? 'Not reported yet' : 'Only while running')])),
+      how && fact('Connect', el('span', { class: 'mono' }, how), copyButton(how, 'Copy command')),
+      how && vm.windows && fact('RDP', el('span', { class: 'mono' }, `Administrator@${vm.ip}`)),
+      fact('VM ID', el('span', { class: 'mono' }, vm.vmid ?? 'not yet')),
+      fact('Size', vm.cores ? `${vm.cores} vCPU · ${vm.memory_gb} GB memory · ${vm.disk_gb} GB disk` : 'Unknown'),
+      vm.power === 'running' && fact('Uptime', uptimeClock(vm.uptime)),
+      fact('Made in', made),
+      vm.protected && fact('Protection', 'On in Proxmox, so homecloud can’t delete it'),
     ),
-    el('div', { class: 'vm-sub' }, vm.cores ? `${vm.cores} vCPU · ${vm.memory_gb} GB · ${vm.disk_gb} GB disk` : ''),
-    el('div', {},
-      el('div', { class: 'vm-status' }, el('span', { class: 'dot ' + dot }), el('span', {}, text)),
-      vm.error && el('div', { class: 'vm-error' }, vm.error),
-      // While it's working, the latest thing the worker did.
-      !vm.error && vm.last_event && isBusy(vm) && el('div', { class: 'vm-last', title: vm.last_event }, vm.last_event),
-    ),
-    el('div', { class: 'vm-actions' }, actions),
+    vm.homecloud && log && el('div', { class: 'detail-log' },
+      el('div', { class: 'log-head' }, el('span', { class: 'label' }, 'Log'), copyLog), log.body),
+    !vm.homecloud && el('p', { class: 'detail-note' },
+      'homecloud didn’t make this VM, so it has no log here. Its history is in the Proxmox UI.'),
   );
 }
 
@@ -399,15 +449,24 @@ const FILTERS = {
 function renderInstances() {
   if (!list) return;
   $('pve-down').hidden = list.proxmox;
-  const ids = new Set(list.vms.map(v => v.vmid));
-  for (const id of logs.keys()) if (!ids.has(id)) logs.delete(id);  // VM's gone
-  for (const l of logs.values()) l.scroll = l.body.scrollTop;  // re-adding a node resets it
+  let vm = selected != null ? list.vms.find(v => key(v) === selected) : null;
+  if (selected != null && !vm) { selected = null; log = null; history.replaceState(null, '', '/instances'); }
+  if (vm && vm.homecloud && (!log || log.key !== key(vm))) newLog(vm);
+  if (vm && !vm.homecloud) log = null;
+
   const shown = list.vms.filter(FILTERS[filter]);
-  $('vms').replaceChildren(...(shown.length
-    ? shown.flatMap(vm => logs.has(vm.vmid) ? [vmRow(vm), logs.get(vm.vmid).panel] : [vmRow(vm)])
+  $('vms').replaceChildren(...(shown.length ? shown.map(vmRow)
     : [el('div', { class: 'empty' }, list.vms.length ? 'Nothing matches this filter.' : 'No VMs yet. Make one with New VM.')]));
-  for (const l of logs.values()) if (l.scroll != null) l.body.scrollTop = l.scroll;
+
+  const host = $('detail'), scroll = log ? log.body.scrollTop : 0;
+  host.replaceChildren(...(vm ? [detail(vm)] : []));
+  host.hidden = !vm;
+  $('split').classList.toggle('has-detail', !!vm);
+  if (log) log.body.scrollTop = scroll;
 }
+
+// On a narrow screen the panel covers the page; a click outside it closes it.
+$('detail').addEventListener('click', e => { if (e.target === e.currentTarget) closeDetail(); });
 
 $('filters').addEventListener('click', e => {
   const b = e.target.closest('button[data-filter]');
@@ -432,9 +491,7 @@ async function refresh() {
   clearTimeout(timer);
   try {
     list = await auth.api('/api/vms');
-    if (currentView() === 'instances') {
-      await Promise.all([...logs.keys()].map(id => loadLog(id).catch(() => {})));
-    }
+    if (currentView() === 'instances' && log) await loadLog().catch(() => {});
   } catch (e) {
     if (!list) $('vms').replaceChildren(el('div', { class: 'empty' }, 'Couldn’t load VMs: ' + e.message));
   }
@@ -498,11 +555,10 @@ $('create').addEventListener('submit', async e => {
       cores: +f.cores.value, memory_gb: +f.memory_gb.value, disk_gb: +f.disk_gb.value,
     }) });
     $('name').value = '';
-    // Straight to the list with its log open, so you can watch it come up.
-    if (made.vmid) openLog(made.vmid, made.name);
+    // Straight to its details, log open, so you can watch it come up.
     filter = 'all';
     for (const x of $('filters').children) x.setAttribute('aria-pressed', String(x.dataset.filter === 'all'));
-    go('/instances');
+    go(`/instances?vm=${encodeURIComponent(made.vmid ?? made.name)}`);
     refresh();
   } catch (ex) {
     err.textContent = ex.message; err.hidden = false;
