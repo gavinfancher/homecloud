@@ -61,10 +61,28 @@ def ubuntu_user_data(hostname: str) -> str:
     return "#cloud-config\n" + yaml.safe_dump(doc, sort_keys=False, width=4096)
 
 
+# DHCP on the NIC, IPv4 only: no DHCPv6, no router advertisements (the Apple TV sends them), no
+# link-local. The MAC as the DHCP client ID, so DHCP reservations match. Same as the other Linux
+# machines' /etc/netplan/60-ipv4-only.yaml.
+NETWORK_CONFIG = {
+    "version": 2,
+    "ethernets": {
+        "lan": {
+            "match": {"name": "en*"},
+            "dhcp4": True,
+            "dhcp-identifier": "mac",
+            "dhcp6": False,
+            "accept-ra": False,
+            "link-local": [],
+        },
+    },
+}
+
+
 def ubuntu_seed(hostname: str) -> bytes:
     meta = yaml.safe_dump({"instance-id": f"homecloud-{uuid.uuid4().hex}", "local-hostname": hostname})
-    # No network-config: the cloud image's default is DHCP on the first NIC, which is what we want.
-    return _iso({"user-data": ubuntu_user_data(hostname), "meta-data": meta}, "cidata")
+    return _iso({"user-data": ubuntu_user_data(hostname), "meta-data": meta,
+                 "network-config": yaml.safe_dump(NETWORK_CONFIG, sort_keys=False)}, "cidata")
 
 
 # ---------- Windows ----------

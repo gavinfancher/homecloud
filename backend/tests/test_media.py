@@ -10,7 +10,7 @@ def read_iso(data: bytes) -> dict[str, str]:
     iso = pycdlib.PyCdlib()
     iso.open_fp(io.BytesIO(data))
     files = {}
-    for name in ("user-data", "meta-data", "autounattend.xml", "homecloud-setup.ps1"):
+    for name in ("user-data", "meta-data", "network-config", "autounattend.xml", "homecloud-setup.ps1"):
         out = io.BytesIO()
         try:
             iso.get_file_from_iso_fp(out, joliet_path=f"/{name}")
@@ -28,6 +28,10 @@ def test_ubuntu_seed():
     assert user_data["users"][0]["ssh_authorized_keys"] == ["ssh-ed25519 AAAAtest test@laptop"]
     assert "qemu-guest-agent" in user_data["packages"]
     assert yaml.safe_load(files["meta-data"])["local-hostname"] == "web1"
+    # IPv4 only, with the MAC as DHCP client ID.
+    lan = yaml.safe_load(files["network-config"])["ethernets"]["lan"]
+    assert (lan["dhcp4"], lan["dhcp6"], lan["accept-ra"], lan["link-local"], lan["dhcp-identifier"]) == (
+        True, False, False, [], "mac")
 
 
 def test_windows_answer_is_valid_xml_with_escaped_password():

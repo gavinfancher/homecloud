@@ -41,7 +41,7 @@ its steps, checking every few seconds:
 
 | Step | Ubuntu 26.04 | Windows 11 / Server 2025 |
 | --- | --- | --- |
-| **create** | Upload a cloud-init seed ISO (hostname, my SSH keys, `qemu-guest-agent`). Create the VM with the Ubuntu cloud image imported as its disk, then grow it to the size asked for. | Upload an ISO holding `autounattend.xml` (disk layout, edition, computer name, admin password, RDP on) and `homecloud-setup.ps1`. Create a UEFI + Secure Boot + TPM 2.0 VM with the template's install ISO, the answer ISO and the VirtIO tools ISO in its CD drives. |
+| **create** | Upload a cloud-init seed ISO (hostname, my SSH keys, `qemu-guest-agent`, DHCP with IPv6 off). Create the VM with the Ubuntu cloud image imported as its disk, then grow it to the size asked for. | Upload an ISO holding `autounattend.xml` (disk layout, edition, computer name, admin password, RDP on) and `homecloud-setup.ps1`. Create a UEFI + Secure Boot + TPM 2.0 VM with the template's install ISO, the answer ISO and the VirtIO tools ISO in its CD drives. |
 | **start** | Power on. | Power on, and press Enter through the API for "Press any key to boot from CD". |
 | **wait** | Until the guest agent reports a LAN IP (a minute or two). | Windows installs itself and signs in once to run `homecloud-setup.ps1`: ping allowed, IPv6 off, sound off, OpenSSH Server on with my keys (lands in PowerShell), and last the VirtIO guest tools; then the agent reports its IP (20–40 minutes). |
 | **cleanup** | Eject the seed ISO and delete it. | Eject the discs and delete the answer ISO, which holds the admin password. |
