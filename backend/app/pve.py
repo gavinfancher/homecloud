@@ -244,7 +244,7 @@ def create_ubuntu(vmid: int, name: str, cores: int, memory_mb: int, disk_gb: int
     """A VM whose disk is the cloud *image*, with the *seed* ISO in its CD drive."""
     disk = config.PROXMOX_DISK_STORAGE
     wait_task(node().qemu.post(
-        vmid=vmid, name=name, ostype="l26", machine="q35", cpu="host",
+        vmid=vmid, name=name, onboot=1, ostype="l26", machine="q35", cpu="host",
         cores=cores, memory=memory_mb, agent="enabled=1",
         scsihw="virtio-scsi-single", scsi0=f"{disk}:0,import-from={image},discard=on,iothread=1",
         ide2=f"{seed},media=cdrom", boot="order=scsi0",
@@ -260,7 +260,7 @@ def create_windows(vmid: int, name: str, cores: int, memory_mb: int, disk_gb: in
     install *iso*, the answer file and the VirtIO tools go in the three CD drives."""
     disk = config.PROXMOX_DISK_STORAGE
     wait_task(node().qemu.post(
-        vmid=vmid, name=name, ostype="win11", machine="q35", bios="ovmf", cpu="host",
+        vmid=vmid, name=name, onboot=1, ostype="win11", machine="q35", bios="ovmf", cpu="host",
         cores=cores, memory=memory_mb, agent="enabled=1",
         efidisk0=f"{disk}:1,efitype=4m,pre-enrolled-keys=1",
         tpmstate0=f"{disk}:1,version=v2.0",
