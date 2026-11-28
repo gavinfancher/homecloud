@@ -40,14 +40,6 @@ def status_by_vmid() -> dict[int, dict]:
                 for vmid, v in _vms.items()}
 
 
-def node_usage() -> dict:
-    with _lock:
-        running = [v for v in _vms.values() if v["status"] == "running"]
-        used = sum(v["memory_mb"] for v in running) * 1024 ** 2
-    return {"cpu": min(0.9, 0.04 + 0.06 * len(running)), "cpus": 32, "mem_used": used + 6 * GB,
-            "mem_total": 128 * GB, "uptime": 86400 * 12}
-
-
 def facts(vmid: int) -> dict:
     v = _vms[vmid]
     return {"protected": v["protected"], "windows": v["os"] == "windows", "agent": True}

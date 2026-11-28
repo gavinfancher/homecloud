@@ -17,9 +17,11 @@ LOCAL = _env("HOMECLOUD_LOCAL") == "1"
 DATABASE_URL = _env("HOMECLOUD_DATABASE_URL")
 # scrypt hash of the one account's password; make one with `uv run python -m app.auth`.
 ADMIN_PASSWORD_HASH = _env("HOMECLOUD_ADMIN_PASSWORD_HASH")
+# Where the pages are served from (https://homecloud.gavinf.com), allowed by CORS.
+CORS_ORIGINS = [o.strip() for o in _env("HOMECLOUD_CORS_ORIGINS").split(",") if o.strip()]
 # A pretend Proxmox in memory (app/fake_pve.py), for trying the UI. Never set in the cluster.
 FAKE_PROXMOX = _env("HOMECLOUD_FAKE_PROXMOX") == "1"
-# The pages (frontend/static). The image sets it; unset, the app serves only the API.
+# Set locally to serve the pages from this app too.
 STATIC_DIR = _env("HOMECLOUD_STATIC_DIR")
 
 # --- Proxmox --------------------------------------------------------------------------------
@@ -36,7 +38,7 @@ PROXMOX_DISK_STORAGE = _env("HOMECLOUD_PROXMOX_DISK_STORAGE", "local-lvm")
 PROXMOX_FILE_STORAGE = _env("HOMECLOUD_PROXMOX_FILE_STORAGE", "homecloud")
 PROXMOX_BRIDGE = _env("HOMECLOUD_PROXMOX_BRIDGE", "vmbr0")
 # The web UI, for the "console" link on each VM. Only reachable on the LAN or tailnet.
-PROXMOX_UI = _env("HOMECLOUD_PROXMOX_UI", "https://pve.ui.gavinf.com")
+PROXMOX_UI = _env("HOMECLOUD_PROXMOX_UI", "https://pve.ad.gavinf.com:8006")
 # New VMs get the lowest free id at or above this, so they're easy to tell apart.
 VMID_START = int(_env("HOMECLOUD_VMID_START", "700"))
 
