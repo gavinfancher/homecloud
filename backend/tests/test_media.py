@@ -53,7 +53,7 @@ def test_windows_setup_script():
     assert "-Value @('ssh-ed25519 AAAAtest test@laptop')" in ps1  # the same keys as Ubuntu
     assert media.OPENSSH_MSI_URL in ps1 and media.OPENSSH_MSI_SHA256 in ps1 and "{" + "openssh" not in ps1
     assert "Add-WindowsCapability -Online" not in ps1  # Windows Update: far too slow on a fresh install
-    for part in ("FPS-ICMP4-ERQ-In", "ms_tcpip6", "msiexec", "administrators_authorized_keys", "DefaultShell",
+    for part in ("FPS-ICMP4-ERQ-In", "ms_tcpip6", "Set-Service Audiosrv -StartupType Disabled", "msiexec", "administrators_authorized_keys", "DefaultShell",
                  "virtio-win-guest-tools.exe"):
         assert part in ps1
     # The guest tools go last: the agent answering is how homecloud knows setup is done.

@@ -86,6 +86,11 @@ Enable-NetFirewallRule -Name FPS-ICMP4-ERQ-In
 # IPv4 only: the LAN is 10.0.4.0/24 and nothing uses IPv6.
 Disable-NetAdapterBinding -Name * -ComponentID ms_tcpip6
 
+# No sound, ever. The VMs have no sound card; this stops RDP playing Windows' sounds too.
+Stop-Service Audiosrv, AudioEndpointBuilder -Force
+Set-Service Audiosrv -StartupType Disabled
+Set-Service AudioEndpointBuilder -StartupType Disabled
+
 # Progress bars make downloads crawl in Windows PowerShell.
 $ProgressPreference = 'SilentlyContinue'
 
