@@ -90,6 +90,13 @@ def status_by_vmid() -> dict[int, dict]:
     return {r["vmid"]: r for r in api().cluster.resources.get(type="vm") if not r.get("template")}
 
 
+def node_usage() -> dict:
+    """The node's CPU (0-1, across all cores) and memory in use. Needs Sys.Audit on /nodes."""
+    s = node().status.get()
+    return {"cpu": s["cpu"], "cpus": s["cpuinfo"]["cpus"], "mem_used": s["memory"]["used"],
+            "mem_total": s["memory"]["total"], "uptime": s["uptime"]}
+
+
 def facts(vmid: int) -> dict:
     """What the list needs from a VM's config: is it protected, is it Windows, does it have the
     guest agent turned on."""

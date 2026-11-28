@@ -8,6 +8,8 @@ os.environ["HOMECLOUD_DATABASE_URL"] = os.environ.get(
 os.environ.pop("HOMECLOUD_LOCAL", None)
 os.environ["HOMECLOUD_SSH_KEYS"] = "ssh-ed25519 AAAAtest test@laptop"
 os.environ["HOMECLOUD_WINDOWS_ADMIN_PASSWORD"] = "Pa<ss>&word1!"
+# Serve the real pages, as the image does.
+os.environ["HOMECLOUD_STATIC_DIR"] = os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "static")
 
 from app import auth, config  # noqa: E402
 

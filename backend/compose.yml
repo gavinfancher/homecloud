@@ -1,5 +1,5 @@
-# Local dev: the API with its own Postgres, serving the pages from ../frontend/static, with no
-# sign-in (HOMECLOUD_LOCAL=1), so it only listens on this machine. It talks to the real
+# Local dev: the app with its own Postgres, serving the pages from ../frontend/static (mounted, so
+# edits show up on reload), with no sign-in (HOMECLOUD_LOCAL=1), so it only listens on this machine. It talks to the real
 # Proxmox, so it needs the Proxmox settings: `infisical run --env=dev -- docker compose up`.
 services:
   postgres:
@@ -15,7 +15,8 @@ services:
       retries: 15
 
   homecloud:
-    build: .
+    build:
+      context: ..          # the one image, from the repo root
     depends_on:
       postgres: { condition: service_healthy }
     ports:

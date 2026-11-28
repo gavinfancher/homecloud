@@ -10,21 +10,25 @@ homecloud makes base machines: reachable and nothing more. What a machine is *fo
 controller, a file server, a domain-joined workstation) is set up afterwards, in the AD-at-home
 repo. Organizing VMs (pools, tags) is left to the Proxmox UI; homecloud doesn't use either.
 
-Live at https://homecloud.gavinf.com (sign-in required). Linked from https://dash.gavinf.com.
+At https://homecloud.ui.gavinf.com, on the LAN and tailnet only (sign-in required). Nothing about
+it is reachable from the internet.
 
 ```
- browser ──► homecloud.gavinf.com ─── the pages: static files on Cloudflare (frontend/)
-    │
-    └──────► homecloud-api.gavinf.com ── tunnel ──► cloudflared ──► homecloud (FastAPI + worker)
-                                                    k8s, namespace homecloud      │
-                                                                                  ├──► Proxmox API (10.0.4.10:8006)
-                                                                                  └──► Postgres "homecloud" on postgres.ad.gavinf.com
+ browser (LAN / tailnet) ──► homecloud.ui.gavinf.com ──► Caddy (10.0.4.61) ──► Traefik ──► homecloud
+                                                                       k8s, namespace homecloud │
+                                                       one container: API + worker + the pages  │
+                                                                                                 ├──► Proxmox API (10.0.4.10:8006)
+                                                                                                 └──► Postgres "homecloud" on postgres.ad.gavinf.com
 ```
 
-The same shape as [wishly](https://github.com/gavinfancher/wishly) and
-[easydocs](https://github.com/gavinfancher/easydocs): static pages on Cloudflare's CDN, an API
-in my k3s cluster reached through a Cloudflare Tunnel (nothing at home has an open port),
-secrets from Infisical, and deploys by Argo CD from git.
+One image, the app standard from homek8s (`docs/app-standard.md`): FastAPI serves the API under
+`/api` and the pages at everything else, so the browser talks to one origin (no CORS). One
+replica, `Recreate` deploys, secrets from Infisical, deploys by Argo CD from git.
+
+The UI is a dashboard: an **Overview** (what's running, what's being made, every VM as a square,
+vCPUs and memory given out against the node's size), **Instances** (the full list, with power
+buttons and each VM's log), **Templates**, and **New VM**. The sidebar shows the node's live CPU and
+memory, and whether Proxmox is answering.
 
 ## What happens when you click Create
 
@@ -80,11 +84,12 @@ A few decisions worth calling out:
 ## Layout
 
 ```
-backend/    the API and worker (FastAPI): app/, tests/, Dockerfile, compose.yml for local dev
-frontend/   the pages, CSS and JS (static/), page routes (_redirects), wrangler.jsonc
+Dockerfile  the one image: the backend plus frontend/static (no build step for the pages)
+backend/    the API and worker (FastAPI): app/, tests/, compose.yml for local dev
+frontend/   the pages: plain HTML, CSS and JS in static/ (pixels.js draws the pixel icons)
 deploy/     Kubernetes (k8s/) and the Argo CD Application (argocd/)
-infra/      Terraform for the tunnel and DNS (terraform/), the database setup (sql/),
-            Proxmox host tweaks (proxmox/)
+infra/      the database setup (sql/), Proxmox host tweaks (proxmox/), and the retired
+            Cloudflare Tunnel's Terraform (terraform/, to destroy)
 ```
 
 | Piece | Where |
@@ -95,21 +100,19 @@ infra/      Terraform for the tunnel and DNS (terraform/), the database setup (s
 | cloud-init seed, `autounattend.xml` | `backend/app/media.py` |
 | Sign-in and sessions | `backend/app/auth.py` |
 | Settings (all env vars, with defaults) | `backend/app/config.py` |
+| Page routes (`/`, `/instances`, `/templates`, `/new`, `/login`) | end of `backend/app/main.py` |
+| The dashboard | `frontend/static/index.html`, `app.js`, `app.css` |
 
 ## Deploying
 
-Push to `main`:
-
-- **The API.** CI runs the tests, pushes `ghcr.io/gavinfancher/homecloud:<sha>` and commits that
-  tag to `deploy/k8s/kustomization.yaml`. Argo CD sees the commit and rolls the pod. Roll back by
-  reverting the `deploy: homecloud <sha>` commit.
-- **The pages.** Cloudflare Workers Builds runs `npm run build` and `npx wrangler deploy` in
-  `frontend/`.
+Push to `main`. CI runs the tests, pushes `ghcr.io/gavinfancher/homecloud:<sha>` (API and pages
+together) and commits that tag to `deploy/k8s/kustomization.yaml`. Argo CD sees the commit and
+replaces the pod. Roll back by reverting the `deploy: homecloud <sha>` commit.
 
 ```sh
-make -C backend logs                          # tail the API
-kubectl -n homecloud get pods                 # 1 homecloud + 1 cloudflared
-curl https://homecloud-api.gavinf.com/readyz  # {"status":"ready"}
+make -C backend logs                              # tail the app
+kubectl -n homecloud get pods                     # 1 homecloud
+curl https://homecloud.ui.gavinf.com/readyz       # {"status":"ready"}, from the LAN or tailnet
 ```
 
 ## Secrets
@@ -125,7 +128,6 @@ them into the `homecloud` Secret and restarts the pods when one changes.
 | `HOMECLOUD_PROXMOX_TOKEN_SECRET` | the token's secret (step 1) |
 | `HOMECLOUD_WINDOWS_ADMIN_PASSWORD` | the local Administrator password on every Windows VM |
 | `HOMECLOUD_SSH_KEYS` | public keys, one per line: for `ubuntu` on Ubuntu VMs, `Administrator` on Windows VMs |
-| `TUNNEL_TOKEN` | `terraform -chdir=infra/terraform output -raw tunnel_token` (step 3) |
 
 ## Setting it up (once)
 
@@ -164,14 +166,8 @@ them into the `homecloud` Secret and restarts the pods when one changes.
    `pveum pool delete homecloud` once it's empty.
 2. **Postgres**: run `infra/sql/roles.sql` once against `postgres.ad.gavinf.com` (the commands
    are at the top of the file) and put the URL it prints in Infisical.
-3. **Terraform** makes the tunnel and `homecloud-api.gavinf.com`. The API token needs
-   Account · Cloudflare Tunnel: Edit and Zone · DNS: Edit on `gavinf.com`.
-   ```sh
-   cd infra/terraform
-   cp backend.hcl.example backend.hcl && cp terraform.tfvars.example terraform.tfvars   # fill in the IDs
-   export AWS_PROFILE=... CLOUDFLARE_API_TOKEN=...
-   terraform init -backend-config=backend.hcl && terraform apply
-   ```
+3. **DNS**: nothing. DC01's `ui.gavinf.com` zone already sends every name to Caddy, which hands
+   `homecloud.ui.gavinf.com` to Traefik (homelab `caddy/`).
 4. **Infisical**: make the `homecloud` project, put every key above in `prod`, and make a machine
    identity (universal auth) a Viewer on it. Store its login in the cluster yourself:
    ```sh
@@ -182,11 +178,8 @@ them into the `homecloud` Secret and restarts the pods when one changes.
    Put the project's slug in `deploy/k8s/infisical-secret.yaml` (`projectSlug`).
 5. **Image**: push to `main`. The `homecloud` package on GHCR is already public, so the cluster
    pulls it without credentials.
-6. **Cluster**: `kubectl apply -f deploy/argocd/homecloud.yaml`, wait for both pods, then
-   `curl https://homecloud-api.gavinf.com/readyz`.
-7. **Pages**: Workers & Pages → `homecloud` → Settings → Builds → connect
-   `gavinfancher/homecloud`, root directory `frontend`, build `npm run build`, deploy
-   `npx wrangler deploy`. The Worker's name must match `name` in `frontend/wrangler.jsonc`.
+6. **Cluster**: `kubectl apply -f deploy/argocd/homecloud.yaml`, wait for the pod, then
+   `curl https://homecloud.ui.gavinf.com/readyz`.
 
 ## When something fails
 
@@ -196,9 +189,10 @@ them into the `homecloud` Secret and restarts the pods when one changes.
 | A Proxmox task fails | The VM is marked **failed**, and the tail of Proxmox's own task log goes into the VM's log, so the real reason is one click away. |
 | A delete fails | It stays **deleting** and retries every 5 s until it works, logging each new error once. |
 | The pod restarts mid-create (deploy, node reboot) | The next pod picks up at the same step. Every step checks what Proxmox already has, so nothing is created twice. |
-| Two pods overlap during a rolling update | A Postgres advisory lock keeps it to one worker. |
+| Two pods overlap (a node cut off but not dead) | A Postgres advisory lock keeps it to one worker. Deploys use `Recreate`, so they never overlap. |
 | Postgres down | `/readyz` returns 503 and the pod leaves the Service. The worker logs the error and retries. |
-| The cluster or home network is down | The site shows a Cloudflare error. VMs already made keep running: they live on Proxmox, not in homecloud. |
+| The cluster or the Caddy VM is down | The site doesn't load. VMs already made keep running: they live on Proxmox, not in homecloud. |
+| The token can't read node status | The sidebar's node usage says "No data" and Capacity shows only what's given out. Needs `PVEAuditor` on `/nodes/pve` (step 1). |
 
 ## What broke and how I fixed it
 
@@ -226,7 +220,8 @@ read-only on `local`.
 ## Known gaps
 
 - **One replica.** If its worker node dies, the site is down until the pod is rescheduled (about
-  a minute). Nothing in flight is lost: the worker resumes.
+  70 seconds: 40 for the node to be marked unreachable, 30 of toleration). A deploy is a few
+  seconds of downtime. Nothing in flight is lost: the worker resumes.
 - **No database backups.** Postgres (`postgres.ad.gavinf.com`) is one box shared with wishly and
   easydocs, with no backups.
 - **No alerting.** A VM stuck in **failed** is only seen in the UI.
@@ -239,6 +234,7 @@ read-only on `local`.
 ```sh
 make -C backend test   # starts a throwaway postgres:18.4 on 127.0.0.1:5434 the first time
 make -C backend dev    # http://localhost:8000, no sign-in; talks to the real Proxmox
+make -C backend demo   # http://localhost:8010, no sign-in, a pretend Proxmox: for working on the UI
 ```
 
 `make dev` needs the Proxmox settings in your shell, e.g. `infisical run --env=dev -- make -C backend dev`.

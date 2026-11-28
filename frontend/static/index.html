@@ -8,69 +8,182 @@
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-  <header class="header">
-    <a class="brand" href="/">
-      <span class="logo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M17.5 19a4.5 4.5 0 0 0 .5-8.97A6 6 0 0 0 6.34 9.5 4 4 0 0 0 7 19z" stroke="#3fd79a" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-      homecloud
+<div class="shell" id="app">
+
+  <!-- ── Sidebar ─────────────────────────────────────── -->
+  <aside class="sidebar">
+    <a class="brand" href="/" data-link>
+      <span class="brand-mark" data-px="cloud" data-px-size="22"></span>
+      <span class="brand-word">homecloud</span>
     </a>
-    <span class="spacer"></span>
-    <a class="header-link" href="https://dash.gavinf.com">Dashboard</a>
-    <button class="header-link" id="sign-out" type="button">Sign out</button>
-  </header>
 
-  <main class="page">
-    <div class="page-head">
-      <div>
-        <h1>Virtual machines</h1>
-        <p>Every VM on Proxmox. New ones start from a template and get a LAN address from DHCP.</p>
-      </div>
-      <span class="spacer"></span>
-      <button class="btn" id="edit-templates" type="button">Templates</button>
-      <button class="btn primary" id="new-vm" type="button">New VM</button>
+    <div class="node-chip" title="The Proxmox node homecloud manages">
+      <span class="node-chip-dot" data-px="server" data-px-size="16"></span>
+      <span class="node-chip-name" id="node-name">pve</span>
+      <span class="node-chip-kind">Proxmox VE</span>
     </div>
 
-    <div class="create panel" id="templates" hidden>
-      <div>
-        <p class="label">Templates</p>
-        <p class="muted" style="margin: 0; font-size: 13px">What New VM starts from. Sizes are the defaults;
-          you can change them per VM. Passwords and SSH keys are in Infisical.</p>
-      </div>
-      <div id="template-list" class="template-list"></div>
-    </div>
+    <nav class="nav" aria-label="Main">
+      <a href="/" data-link data-nav="overview"><span data-px="home" data-px-size="16"></span>Overview</a>
+      <a href="/instances" data-link data-nav="instances"><span data-px="grid" data-px-size="16"></span>Instances<span class="nav-count" id="nav-count"></span></a>
+      <a href="/templates" data-link data-nav="templates"><span data-px="layers" data-px-size="16"></span>Templates</a>
+      <a href="/new" data-link data-nav="new"><span data-px="plus" data-px-size="16"></span>New VM</a>
+    </nav>
 
-    <form class="create panel" id="create" hidden autocomplete="off">
-      <div>
-        <p class="label">Template</p>
-        <div class="choices" id="template-choices"></div>
+    <div class="side-bottom">
+      <nav class="nav nav-quiet" aria-label="Elsewhere">
+        <a id="proxmox-link" href="https://pve.ui.gavinf.com" target="_blank" rel="noopener"><span data-px="monitor" data-px-size="16"></span>Proxmox ↗</a>
+        <button type="button" id="sign-out"><span data-px="door" data-px-size="16"></span>Sign out</button>
+      </nav>
+
+      <div class="usage" id="usage">
+        <div class="usage-head"><span>Node usage</span><span data-px="chip" data-px-size="14"></span></div>
+        <div class="usage-body" id="usage-body"><p class="usage-none">No data</p></div>
       </div>
-      <div class="field" style="max-width: 320px">
-        <label for="name">Name</label>
-        <input id="name" name="name" type="text" class="mono" maxlength="15" spellcheck="false"
-               placeholder="web1" pattern="[a-z]([a-z0-9\-]{0,13}[a-z0-9])?" required>
+
+      <div class="sys" id="sys"><span class="dot"></span><span id="sys-text">Checking Proxmox…</span></div>
+    </div>
+  </aside>
+
+  <!-- ── Main ────────────────────────────────────────── -->
+  <main class="main">
+
+    <!-- Overview -->
+    <section class="view" data-view="overview">
+      <h1 class="greeting" id="greeting">&nbsp;</h1>
+
+      <div class="hero-grid">
+        <article class="hero hero-accent">
+          <span class="hero-art" data-px="newvm" data-px-size="150"></span>
+          <h2>New VM</h2>
+          <a class="pill pill-dark" href="/new" data-link>Create a VM</a>
+          <a class="hero-row" href="/new?template=ubuntu" data-link id="hero-quick">
+            <span class="hero-row-icon" data-px="bolt" data-px-size="40"></span>
+            <span class="hero-row-text">
+              <strong>Quickest: Ubuntu 26.04</strong>
+              <span>Running with a LAN address in about two minutes. Sign in with your SSH key.</span>
+            </span>
+            <span class="arrow">→</span>
+          </a>
+        </article>
+
+        <article class="hero">
+          <span class="hero-art hero-art-dim" data-px="rack" data-px-size="150"></span>
+          <h2>Instances</h2>
+          <a class="pill pill-light" href="/instances" data-link>View all</a>
+          <a class="hero-row" href="/instances" data-link>
+            <span class="hero-row-icon" data-px="pulse" data-px-size="40"></span>
+            <span class="hero-row-text">
+              <strong id="activity-title">Nothing in progress</strong>
+              <span id="activity-text">New and deleted VMs show their latest step here.</span>
+            </span>
+            <span class="arrow">→</span>
+          </a>
+        </article>
       </div>
-      <div>
-        <p class="label">Size</p>
-        <div class="row">
-          <div class="field"><label for="cores">vCPUs</label><input id="cores" name="cores" type="number" min="1" required></div>
-          <div class="field"><label for="memory_gb">Memory (GB)</label><input id="memory_gb" name="memory_gb" type="number" min="1" required></div>
-          <div class="field"><label for="disk_gb">Disk (GB)</label><input id="disk_gb" name="disk_gb" type="number" min="1" required></div>
+
+      <a class="wide" href="/instances" data-link>
+        <span class="wide-icon" data-px="grid" data-px-size="64"></span>
+        <span class="wide-text">
+          <span class="wide-title">Fleet <span class="badge" id="fleet-badge">…</span></span>
+          <span class="wide-desc" id="fleet-desc">Every VM on the node, one square each.</span>
+        </span>
+        <span class="fleet" id="fleet" aria-hidden="true"></span>
+        <span class="arrow">→</span>
+      </a>
+
+      <div class="wide wide-static">
+        <span class="wide-icon" data-px="bars" data-px-size="64"></span>
+        <span class="wide-text">
+          <span class="wide-title">Capacity</span>
+          <span class="wide-desc" id="capacity-desc">What the VMs are given, against what the node has.</span>
+        </span>
+        <span class="meters" id="meters"></span>
+        <span class="arrow arrow-blank"></span>
+      </div>
+
+      <a class="wide" href="/templates" data-link>
+        <span class="wide-icon" data-px="layers" data-px-size="64"></span>
+        <span class="wide-text">
+          <span class="wide-title">Templates <span class="badge" id="tpl-badge">…</span></span>
+          <span class="wide-desc">What New VM starts from. Edit default sizes, and the ISO and edition for Windows.</span>
+        </span>
+        <span class="tpl-peek" id="tpl-peek"></span>
+        <span class="arrow">→</span>
+      </a>
+    </section>
+
+    <!-- Instances -->
+    <section class="view" data-view="instances" hidden>
+      <div class="page-head">
+        <div>
+          <h1>Instances</h1>
+          <p>Every VM on Proxmox, whoever made it. New ones get a LAN address from DHCP.</p>
+        </div>
+        <a class="pill pill-accent" href="/new" data-link>New VM</a>
+      </div>
+      <div class="banner" id="pve-down" hidden>Can't reach Proxmox right now. Power state may be out of date.</div>
+      <div class="filters" id="filters" role="group" aria-label="Filter">
+        <button type="button" data-filter="all" aria-pressed="true">All</button>
+        <button type="button" data-filter="running" aria-pressed="false">Running</button>
+        <button type="button" data-filter="stopped" aria-pressed="false">Stopped</button>
+        <button type="button" data-filter="homecloud" aria-pressed="false">Made here</button>
+      </div>
+      <div class="vms" id="vms"><div class="empty">Loading…</div></div>
+    </section>
+
+    <!-- Templates -->
+    <section class="view" data-view="templates" hidden>
+      <div class="page-head">
+        <div>
+          <h1>Templates</h1>
+          <p>What New VM starts from. Sizes are defaults; each VM can pick its own. Passwords and SSH keys are in Infisical.</p>
         </div>
       </div>
-      <p class="muted" id="template-note" style="margin: 0; font-size: 13px"></p>
-      <div class="actions">
-        <button class="btn primary" type="submit" id="create-submit">Create</button>
-        <button class="btn" type="button" id="create-cancel">Cancel</button>
-        <span class="error-text" id="create-error" hidden></span>
+      <div class="template-list" id="template-list"><div class="empty">Loading…</div></div>
+    </section>
+
+    <!-- New VM -->
+    <section class="view" data-view="new" hidden>
+      <div class="page-head">
+        <div>
+          <h1>New VM</h1>
+          <p>Pick a template, name it, and homecloud does the rest. You can watch each step in its log.</p>
+        </div>
       </div>
-    </form>
+      <form class="create" id="create" autocomplete="off">
+        <div>
+          <p class="label">Template</p>
+          <div class="choices" id="template-choices"></div>
+        </div>
+        <div class="panel create-fields">
+          <div class="field">
+            <label for="name">Name</label>
+            <input id="name" name="name" type="text" class="mono" maxlength="15" spellcheck="false"
+                   placeholder="web1" pattern="[a-z]([a-z0-9\-]{0,13}[a-z0-9])?" required>
+            <small>Lowercase letters, digits and hyphens. 15 at most, so it also works as a Windows computer name.</small>
+          </div>
+          <div class="row">
+            <div class="field"><label for="cores">vCPUs</label><input id="cores" name="cores" type="number" min="1" required></div>
+            <div class="field"><label for="memory_gb">Memory (GB)</label><input id="memory_gb" name="memory_gb" type="number" min="1" required></div>
+            <div class="field"><label for="disk_gb">Disk (GB)</label><input id="disk_gb" name="disk_gb" type="number" min="1" required></div>
+          </div>
+          <p class="note" id="template-note"></p>
+          <div class="actions">
+            <button class="pill pill-accent" type="submit" id="create-submit">Create</button>
+            <a class="pill pill-ghost" href="/" data-link>Cancel</a>
+            <span class="error-text" id="create-error" hidden></span>
+          </div>
+        </div>
+      </form>
+    </section>
 
-    <div class="banner" id="pve-down" hidden>Can't reach Proxmox right now. Power state may be out of date.</div>
-    <p class="label">Instances</p>
-    <div class="vms" id="vms"><div class="empty">Loading…</div></div>
   </main>
+</div>
 
-  <script src="/static/config.js"></script>
-  <script src="/static/auth.js"></script>
-  <script src="/static/app.js"></script>
+<script src="/static/config.js"></script>
+<script src="/static/auth.js"></script>
+<script src="/static/pixels.js"></script>
+<script src="/static/app.js"></script>
 </body>
 </html>

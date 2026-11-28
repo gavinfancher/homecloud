@@ -1,6 +1,6 @@
-# The homecloud API and its worker: FastAPI, one container. The pages (frontend/, on
-# homecloud.gavinf.com) call it at homecloud-api.gavinf.com, through the tunnel (cloudflared.yaml).
-# It calls out to the Proxmox API (10.0.4.10:8006) and Postgres (postgres.ad.gavinf.com).
+# homecloud: the API, its worker and the pages, in one container (the app standard in homek8s
+# docs/app-standard.md). Reached at https://homecloud.ui.gavinf.com (ingress.yaml), LAN and tailnet
+# only. It calls out to the Proxmox API (10.0.4.10:8006) and Postgres (postgres.ad.gavinf.com).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -11,11 +11,10 @@ spec:
   # One. The worker only runs in one pod at a time anyway (a Postgres advisory lock), and the
   # sign-in throttle is kept in memory.
   replicas: 1
+  # Recreate: the old pod stops before the new one starts, so two versions never overlap.
+  # A deploy is a few seconds of downtime.
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxUnavailable: 0 # the new pod is ready before the old one stops
-      maxSurge: 1
+    type: Recreate
   selector:
     matchLabels:
       app: homecloud
@@ -25,15 +24,16 @@ spec:
         app: homecloud
     spec:
       automountServiceAccountToken: false # it never talks to the Kubernetes API
+      # Replace the pod on an unreachable node after 30s instead of the default 5 minutes.
       tolerations:
         - key: node.kubernetes.io/unreachable
           operator: Exists
           effect: NoExecute
-          tolerationSeconds: 60
+          tolerationSeconds: 30
         - key: node.kubernetes.io/not-ready
           operator: Exists
           effect: NoExecute
-          tolerationSeconds: 60
+          tolerationSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001 # the `homecloud` user in the Dockerfile
@@ -48,15 +48,15 @@ spec:
               containerPort: 8000
           env:
             # Plain settings. Defaults for the rest are in backend/app/config.py.
-            - name: HOMECLOUD_CORS_ORIGINS
-              value: https://homecloud.gavinf.com
+            - name: HOMECLOUD_PROXMOX_UI
+              value: https://pve.ui.gavinf.com
             - name: HOMECLOUD_PROXMOX_HOST
               value: "10.0.4.10"
             - name: HOMECLOUD_PROXMOX_NODE
               value: pve
             # Secrets, by name; each value comes from the `homecloud` Secret, which the Infisical
-            # operator builds (infisical-secret.yaml). Listed one by one, so the API never
-            # sees TUNNEL_TOKEN.
+            # operator builds (infisical-secret.yaml). Listed one by one, so the app only sees
+            # what it uses.
             - name: HOMECLOUD_DATABASE_URL
               valueFrom: { secretKeyRef: { name: homecloud, key: HOMECLOUD_DATABASE_URL } }
             - name: HOMECLOUD_ADMIN_PASSWORD_HASH

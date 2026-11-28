@@ -1,3 +1,2 @@
-// Where the API is. Empty means this same site (local dev, where the API serves the pages).
-// The production build replaces this file with config.production.js.
+// Where the API is: empty means this same site. The API serves these pages (one image).
 window.HOMECLOUD_API = '';

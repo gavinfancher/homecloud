@@ -1,19 +1,18 @@
-# Test the API, publish its image to GHCR, then hand it to Argo CD.
+# Test the API, publish the one image (API + pages) to GHCR, then hand it to Argo CD.
 #
 #   ghcr.io/<owner>/homecloud:<short sha>   one per commit; the only tag
 #
 # test runs everywhere. image and release run only for main. release commits
 # the new tag to deploy/k8s/kustomization.yaml; Argo CD, watching main, sees
 # that commit and rolls the cluster. Nothing here can reach the cluster.
-# (The pages, in frontend/, are deployed by Cloudflare Workers Builds, not here.)
 name: ci
 
 on:
   push:
     branches: [main]
-    paths: ["backend/**", ".github/workflows/ci.yml"]
+    paths: ["backend/**", "frontend/**", "Dockerfile", ".dockerignore", ".github/workflows/ci.yml"]
   pull_request:
-    paths: ["backend/**", ".github/workflows/ci.yml"]
+    paths: ["backend/**", "frontend/**", "Dockerfile", ".dockerignore", ".github/workflows/ci.yml"]
   workflow_dispatch:
 
 permissions:
@@ -65,7 +64,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v7
         with:
-          context: backend
+          context: .
           platforms: linux/amd64 # the cluster nodes are x86_64
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/homecloud:${{ steps.tag.outputs.tag }}

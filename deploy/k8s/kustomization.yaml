@@ -10,7 +10,7 @@ namespace: homecloud
 resources:
   - namespace.yaml
   - api.yaml
-  - cloudflared.yaml
+  - ingress.yaml
   - networkpolicy.yaml
   - infisical-secret.yaml
 

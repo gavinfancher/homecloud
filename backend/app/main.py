@@ -1,8 +1,8 @@
 """homecloud: make VMs on Proxmox from templates, and see and power every VM on the node.
 
-The pages are static files on Cloudflare (frontend/, homecloud.gavinf.com). They call this API
-at homecloud-api.gavinf.com, a Cloudflare Tunnel to the cluster. Every /api call except signing
-in needs a session token (auth.py). Creating and deleting VMs is done by the worker
+One image: this app serves the API under /api and the pages (frontend/static) at everything
+else, on homecloud.ui.gavinf.com (LAN and tailnet only: Caddy -> Traefik -> here). Every /api
+call except signing in needs a session token (auth.py). Creating and deleting VMs is done by the worker
 (provision.py), in the background; the API only records what was asked for.
 """
 
@@ -14,8 +14,7 @@ import psycopg
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -67,14 +66,11 @@ async def require_login(request: Request, call_next):
     response = await call_next(request)
     if path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+    else:
+        # The pages aren't fingerprinted, so the browser checks for a newer copy every time
+        # (a cheap 304 when nothing changed). A deploy shows up on the next load.
+        response.headers.setdefault("Cache-Control", "no-cache")
     return response
-
-
-# Added last, so it runs first: answers preflights and labels every response, 401s included.
-if config.CORS_ORIGINS:
-    app.add_middleware(CORSMiddleware, allow_origins=config.CORS_ORIGINS,
-                       allow_methods=["GET", "POST", "PUT", "DELETE"],
-                       allow_headers=["Authorization", "Content-Type"], max_age=3600)
 
 
 # ---------- health ----------
@@ -101,7 +97,8 @@ class LoginBody(BaseModel):
 
 
 def client_ip(request: Request) -> str:
-    return request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "")
+    # uvicorn's --proxy-headers fills this in from Traefik's X-Forwarded-For.
+    return request.client.host if request.client else ""
 
 
 @app.post("/api/login")
@@ -181,6 +178,19 @@ def update_template(id: str, body: TemplateBody):
         fields |= {"iso": iso, "image_index": body.image_index}
     db.update_template(id, **fields)
     return _template_view(db.get_template(id))
+
+
+# ---------- the node ----------
+
+@app.get("/api/node")
+def get_node():
+    """CPU and memory in use on the Proxmox node, for the sidebar. None when Proxmox can't be
+    reached, or the token can't read node status (it needs Sys.Audit on /nodes)."""
+    try:
+        return {"node": config.PROXMOX_NODE, "usage": pve.node_usage()}
+    except Exception:
+        logging.getLogger("homecloud").info("Node status unavailable", exc_info=True)
+        return {"node": config.PROXMOX_NODE, "usage": None}
 
 
 # ---------- VMs ----------
@@ -335,15 +345,19 @@ def vm_events(vmid: int, after: int = 0):
                        for e in db.events(row["name"], after)]}
 
 
-# ---------- local dev: serve the pages too ----------
+# ---------- the pages ----------
+#
+# One page app (index.html) at its own paths, plus the sign-in page. Everything else the pages
+# need is under /static. Unset STATIC_DIR (the tests) serves the API alone.
+
+PAGES = ["/", "/instances", "/templates", "/new"]
 
 if config.STATIC_DIR:
     app.mount("/static", StaticFiles(directory=config.STATIC_DIR), name="static")
 
-    @app.get("/")
-    def index():
-        return RedirectResponse("/static/index.html")
+    def _page(name: str):
+        return lambda: FileResponse(f"{config.STATIC_DIR}/{name}")
 
-    @app.get("/login")
-    def login_page():
-        return RedirectResponse("/static/login.html")
+    for _path in PAGES:
+        app.add_api_route(_path, _page("index.html"), methods=["GET"], include_in_schema=False)
+    app.add_api_route("/login", _page("login.html"), methods=["GET"], include_in_schema=False)

@@ -1,0 +1,20 @@
+# https://homecloud.ui.gavinf.com, LAN and tailnet only. DC01's ui.gavinf.com zone sends every name to Caddy
+# (10.0.4.61), which hands names it doesn't serve itself to Traefik; Traefik presents its default
+# *.ui.gavinf.com cert. No DNS record, no tls section, nothing exposed to the internet.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: homecloud
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: homecloud.ui.gavinf.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: homecloud
+                port:
+                  name: http
