@@ -40,6 +40,10 @@ def test_windows_answer_is_valid_xml_with_escaped_password():
     assert root.find(".//u:TimeZone", ns).text == "Central Standard Time"
     assert root.find(".//u:MetaData/u:Value", ns).text == "2"  # the template's edition
     assert "homecloud-setup.ps1" in root.find(".//u:FirstLogonCommands//u:CommandLine", ns).text
+    # Region and keyboard are answered for first boot too, or Windows 11 stops and asks.
+    oobe = root.find("u:settings[@pass='oobeSystem']", ns)
+    intl = oobe.find("u:component[@name='Microsoft-Windows-International-Core']", ns)
+    assert intl.find("u:UserLocale", ns).text == "en-US" and intl.find("u:InputLocale", ns).text == "en-US"
     values = [v.text for v in root.findall(".//u:AdministratorPassword/u:Value", ns)]
     assert values == ["Pa<ss>&word1!"]  # escaped in the file, intact once parsed
 

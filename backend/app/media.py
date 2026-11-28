@@ -189,6 +189,14 @@ AUTOUNATTEND = """<?xml version="1.0" encoding="utf-8"?>
   </settings>
 
   <settings pass="oobeSystem">
+    <!-- Language and region again for first boot: without these, Windows 11 stops at "Is this
+         the right country or region?" and then the keyboard page. -->
+    <component name="Microsoft-Windows-International-Core" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <InputLocale>en-US</InputLocale>
+      <SystemLocale>en-US</SystemLocale>
+      <UILanguage>en-US</UILanguage>
+      <UserLocale>en-US</UserLocale>
+    </component>
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <UserAccounts>
         <AdministratorPassword><Value>{password}</Value><PlainText>true</PlainText></AdministratorPassword>
