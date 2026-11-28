@@ -83,6 +83,9 @@ SETUP_PS1 = r"""Start-Transcript C:\Windows\Temp\homecloud-setup.log
 # Answer ping.
 Enable-NetFirewallRule -Name FPS-ICMP4-ERQ-In
 
+# IPv4 only: the LAN is 10.0.4.0/24 and nothing uses IPv6.
+Disable-NetAdapterBinding -Name * -ComponentID ms_tcpip6
+
 # Progress bars make downloads crawl in Windows PowerShell.
 $ProgressPreference = 'SilentlyContinue'
 
