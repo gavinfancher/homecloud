@@ -1,9 +1,14 @@
 # homecloud
 
-Spin up a VM on my Proxmox host from a web page: pick **Ubuntu 26.04** or **Windows 11**, pick
-a size, and a few minutes later it's running with an address on my LAN. Everything goes through
-the Proxmox API with a token that can only touch homecloud's own VMs. No SSH, no clicking
-through installers.
+My own little EC2 console for the Proxmox host. Pick a template (**Ubuntu 26.04**,
+**Windows 11 Enterprise** or **Windows Server 2025**), name it, and a few minutes later it's running
+with an address on my LAN. It also lists **every** VM on the node, whoever made it, with its IP
+and buttons to start, shut down, reboot or delete it. Everything goes through the Proxmox API
+with one token. No SSH, no clicking through installers.
+
+homecloud makes base machines: reachable and nothing more. What a machine is *for* (a domain
+controller, a file server, a domain-joined workstation) is set up afterwards, in the AD-at-home
+repo. Organizing VMs (pools, tags) is left to the Proxmox UI; homecloud doesn't use either.
 
 Live at https://homecloud.gavinf.com (sign-in required). Linked from https://dash.gavinf.com.
 
@@ -26,11 +31,11 @@ secrets from Infisical, and deploys by Argo CD from git.
 The API writes a row to Postgres and returns. A worker in the same process moves each VM through
 its steps, checking every few seconds:
 
-| Step | Ubuntu 26.04 | Windows 11 |
+| Step | Ubuntu 26.04 | Windows 11 / Server 2025 |
 | --- | --- | --- |
-| **create** | Upload a cloud-init seed ISO (hostname, my SSH keys, `qemu-guest-agent`). Create the VM with the Ubuntu cloud image imported as its disk, then grow it to the size asked for. | Upload an ISO holding `autounattend.xml` (disk layout, computer name, admin password, RDP on). Create a UEFI + Secure Boot + TPM 2.0 VM with the Windows ISO, the answer ISO and the VirtIO tools ISO in its CD drives. |
+| **create** | Upload a cloud-init seed ISO (hostname, my SSH keys, `qemu-guest-agent`). Create the VM with the Ubuntu cloud image imported as its disk, then grow it to the size asked for. | Upload an ISO holding `autounattend.xml` (disk layout, edition, computer name, admin password, RDP on) and `homecloud-setup.ps1`. Create a UEFI + Secure Boot + TPM 2.0 VM with the template's install ISO, the answer ISO and the VirtIO tools ISO in its CD drives. |
 | **start** | Power on. | Power on, and press Enter through the API for "Press any key to boot from CD". |
-| **wait** | Until the guest agent reports a LAN IP (a minute or two). | Windows installs itself, signs in once, installs the VirtIO guest tools; then the agent reports its IP (20–40 minutes). |
+| **wait** | Until the guest agent reports a LAN IP (a minute or two). | Windows installs itself and signs in once to run `homecloud-setup.ps1`: ping allowed, OpenSSH Server on with my keys (lands in PowerShell), and last the VirtIO guest tools; then the agent reports its IP (20–40 minutes). |
 | **cleanup** | Eject the seed ISO and delete it. | Eject the discs and delete the answer ISO, which holds the admin password. |
 
 Every step lands in the VM's log, stored in Postgres and opened with **Log** in the UI. It records
@@ -38,15 +43,29 @@ what the worker is doing, how long each piece took, and, when a Proxmox task fai
 Proxmox's own task log, which is usually where the real reason is. While a VM is busy, its latest
 log line shows under its status.
 
-Then it's **ready**: `ssh ubuntu@<ip>` with my key (no passwords), or RDP to `<ip>` as
-`Administrator`.
+Then it's **ready**: `ssh ubuntu@<ip>` with my key (no passwords), or for Windows, RDP to `<ip>`
+as `Administrator` or `ssh Administrator@<ip>` with the same key. Time zone is always Central,
+and every VM is on `vmbr0`.
+
+## Templates
+
+Three of them, seeded by `backend/app/db.py`, edited under **Templates** in the UI: the name,
+the default size (each VM can still pick its own), and for Windows the install ISO on the node
+and the edition (the image index inside `install.wim`; for the Server eval, 1 is Core and 2 is
+Desktop Experience). Credentials aren't in templates: the Windows Administrator password and
+the SSH keys are secrets in Infisical, the same for every VM.
 
 A few decisions worth calling out:
 
-- **The token can't touch anything else.** Every VM homecloud makes goes into the Proxmox pool
-  `homecloud`, and the API token only has VM rights on that pool. My k8s nodes, the domain
-  controller and the Postgres VM are out of its reach, even with a bug. On top of that, the
-  worker refuses to delete any VM that isn't tagged `homecloud`.
+- **It can delete anything, except what's protected.** The token has VM rights on all of
+  `/vms`, so homecloud can manage every VM. The important ones (the DC, Postgres, the k8s
+  nodes) get `infra/proxmox/protect.sh`: Proxmox's Protection flag, which makes Proxmox refuse to
+  delete them, plus a weaker role for the token on just those VMs, so it can power them and read
+  their IP but can't delete them or turn Protection off. homecloud checks Protection before it
+  stops anything, and shows **Protected** instead of Delete.
+- **IPs come from the guest agent.** Every pod refreshes a small in-memory cache of each VM's IP
+  and Protection flag every 30 s, on its own thread, since a guest agent that isn't answering
+  can take seconds. VMs without the agent show no IP.
 - **Every step is safe to repeat.** The VMID is saved before anything is created, and each step
   checks what Proxmox already has. If the pod restarts mid-create (a deploy, a node reboot),
   the next pod picks up where it stopped. A Postgres advisory lock keeps it to one worker,
@@ -105,14 +124,13 @@ them into the `homecloud` Secret and restarts the pods when one changes.
 | `HOMECLOUD_PROXMOX_TOKEN_ID` | `homecloud@pve!homecloud` (step 1) |
 | `HOMECLOUD_PROXMOX_TOKEN_SECRET` | the token's secret (step 1) |
 | `HOMECLOUD_WINDOWS_ADMIN_PASSWORD` | the local Administrator password on every Windows VM |
-| `HOMECLOUD_SSH_KEYS` | public keys for `ubuntu` on every Ubuntu VM, one per line |
+| `HOMECLOUD_SSH_KEYS` | public keys, one per line: for `ubuntu` on Ubuntu VMs, `Administrator` on Windows VMs |
 | `TUNNEL_TOKEN` | `terraform -chdir=infra/terraform output -raw tunnel_token` (step 3) |
 
 ## Setting it up (once)
 
-1. **Proxmox: a pool, a storage, and a token that can only use those.** On the node:
+1. **Proxmox: a storage and a token.** On the node:
    ```sh
-   pveum pool add homecloud --comment "VMs made by homecloud"
    # Its own directory storage for the seed/answer ISOs and downloaded images. Deleting a file
    # no VM owns needs Datastore.Allocate, and that's only safe on a storage that's all homecloud's.
    mkdir -p /var/lib/vz/homecloud
@@ -126,20 +144,24 @@ them into the `homecloud` Secret and restarts the pods when one changes.
    pveum role add HomecloudDownload --privs "Sys.AccessNetwork"
 
    pveum user add homecloud@pve --comment "homecloud API"
-   pveum acl modify /pool/homecloud    --users homecloud@pve --roles HomecloudVM
+   pveum acl modify /vms               --users homecloud@pve --roles HomecloudVM
    pveum acl modify /storage/homecloud --users homecloud@pve --roles HomecloudFiles
    pveum acl modify /storage/local-lvm --users homecloud@pve --roles HomecloudStorage   # VM disks
-   pveum acl modify /storage/local     --users homecloud@pve --roles HomecloudRead      # the Windows ISO
+   pveum acl modify /storage/local     --users homecloud@pve --roles HomecloudRead      # the Windows ISOs
    pveum acl modify /sdn/zones/localnetwork --users homecloud@pve --roles PVESDNUser
    pveum acl modify /nodes/pve --users homecloud@pve --roles PVEAuditor,HomecloudDownload
    pveum user token add homecloud@pve homecloud --privsep 0   # prints the secret once
    ```
-   The Windows 11 ISO goes at `local:iso/Win11-Enterprise-eval.iso`.
+   The Windows ISOs go at `local:iso/Win11-Enterprise-eval.iso` and
+   `local:iso/WinServer2025-eval.iso` (or wherever the templates say). Then protect the VMs that
+   matter: `infra/proxmox/protect.sh 600 505 504 700`.
 
-   Two Proxmox quirks shape `backend/app/pve.py`: a VM is created untagged and tagged right
-   after, because the create call checks the tag permission on `/vms/<id>` before the VM has
-   joined the pool; and the token is never given `Datastore.Allocate` on `local`, where it
-   would let it delete backups and other ISOs.
+   The token is never given `Datastore.Allocate` on `local`, where it would let it delete
+   backups and other ISOs.
+
+   *Moving from the old pool-scoped token* (before templates): `pveum acl delete /pool/homecloud
+   --users homecloud@pve --roles HomecloudVM`, the `/vms` line above, `protect.sh`, then
+   `pveum pool delete homecloud` once it's empty.
 2. **Postgres**: run `infra/sql/roles.sql` once against `postgres.ad.gavinf.com` (the commands
    are at the top of the file) and put the URL it prints in Infisical.
 3. **Terraform** makes the tunnel and `homecloud-api.gavinf.com`. The API token needs
@@ -192,7 +214,9 @@ machine-id, and set `dhcp-identifier: mac` so DHCP identity follows each clone's
 **The locked-down token couldn't create VMs with tags.** Proxmox checks the tag permission on
 `/vms/<id>` during create, before the VM has joined the pool the token is scoped to. Giving the
 token wider rights would have defeated the point, so homecloud now creates untagged and tags
-right after, in a step that's safe to repeat (`fbceb9e`).
+right after, in a step that's safe to repeat (`fbceb9e`). Later replaced: homecloud now manages
+every VM, so the token has rights on `/vms` and doesn't tag at all, and Protection keeps the
+important VMs safe instead.
 
 **Deleting an ISO needed a dangerous permission.** Removing the seed ISO needs
 `Datastore.Allocate`. On the shared `local` storage, that would let the token delete backups

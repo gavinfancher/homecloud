@@ -1,4 +1,4 @@
-"""homecloud: spin up an Ubuntu 26.04 or Windows 11 VM on Proxmox from a web page.
+"""homecloud: make VMs on Proxmox from templates, and see and power every VM on the node.
 
 The pages are static files on Cloudflare (frontend/, homecloud.gavinf.com). They call this API
 at homecloud-api.gavinf.com, a Cloudflare Tunnel to the cluster. Every /api call except signing
@@ -9,6 +9,8 @@ in needs a session token (auth.py). Creating and deleting VMs is done by the wor
 import logging
 import re
 from contextlib import asynccontextmanager
+
+import psycopg
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -32,17 +34,9 @@ if not config.LOCAL and not config.ADMIN_PASSWORD_HASH:
 # Lowercase letters, digits and hyphens, starting with a letter. 15 characters at most, the
 # limit on a Windows computer name, so one rule works for both.
 NAME = re.compile(r"[a-z]([a-z0-9-]{0,13}[a-z0-9])?")
-OSES = {
-    "ubuntu": {"label": "Ubuntu 26.04", "min_disk_gb": 10, "min_memory_gb": 1},
-    "windows": {"label": "Windows 11", "min_disk_gb": 64, "min_memory_gb": 4},
-}
+# The least each kind of template will install on.
+MINIMUMS = {"ubuntu": {"memory_gb": 1, "disk_gb": 10}, "windows": {"memory_gb": 4, "disk_gb": 64}}
 LIMITS = {"cores": 16, "memory_gb": 64, "disk_gb": 1000}
-PRESETS = [
-    {"label": "Small", "cores": 1, "memory_gb": 2, "disk_gb": 20},
-    {"label": "Medium", "cores": 2, "memory_gb": 4, "disk_gb": 40},
-    {"label": "Large", "cores": 4, "memory_gb": 8, "disk_gb": 80},
-]
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -79,7 +73,7 @@ async def require_login(request: Request, call_next):
 # Added last, so it runs first: answers preflights and labels every response, 401s included.
 if config.CORS_ORIGINS:
     app.add_middleware(CORSMiddleware, allow_origins=config.CORS_ORIGINS,
-                       allow_methods=["GET", "POST", "DELETE"],
+                       allow_methods=["GET", "POST", "PUT", "DELETE"],
                        allow_headers=["Authorization", "Content-Type"], max_age=3600)
 
 
@@ -133,41 +127,113 @@ def session(request: Request):
     return {"signed_in": signed_in}
 
 
-# ---------- VMs ----------
+# ---------- templates ----------
+
+def _template_view(t: dict) -> dict:
+    return {**t, "min_memory_gb": MINIMUMS[t["kind"]]["memory_gb"], "min_disk_gb": MINIMUMS[t["kind"]]["disk_gb"]}
+
 
 @app.get("/api/config")
 def get_config():
-    return {"oses": OSES, "limits": LIMITS, "presets": PRESETS, "proxmox_ui": config.PROXMOX_UI, "proxmox_node": config.PROXMOX_NODE,
+    return {"templates": [_template_view(t) for t in db.templates()], "limits": LIMITS,
+            "proxmox_ui": config.PROXMOX_UI, "proxmox_node": config.PROXMOX_NODE,
             "windows_ready": bool(config.WINDOWS_ADMIN_PASSWORD), "ubuntu_ready": bool(config.SSH_KEYS)}
 
 
-def _view(vm: dict, live: dict | None) -> dict:
-    power = (live or {}).get("status") if vm["vmid"] is not None else None
-    return {
-        "name": vm["name"], "os": vm["os"], "os_label": OSES[vm["os"]]["label"],
-        "cores": vm["cores"], "memory_gb": vm["memory_mb"] // 1024, "disk_gb": vm["disk_gb"],
-        "vmid": vm["vmid"], "state": vm["state"], "step": vm["step"], "error": vm["error"],
-        "ip": vm["ip"], "power": power, "uptime": (live or {}).get("uptime", 0),
-        "created_at": vm["created_at"].isoformat(),
-        "last_event": vm.get("last_event"), "last_level": vm.get("last_level"),
+def _check_size(kind: str, label: str, cores: int, memory_gb: int, disk_gb: int) -> None:
+    low = MINIMUMS[kind]
+    if not 1 <= cores <= LIMITS["cores"]:
+        raise HTTPException(400, f"Cores must be 1-{LIMITS['cores']}")
+    if not low["memory_gb"] <= memory_gb <= LIMITS["memory_gb"]:
+        raise HTTPException(400, f"Memory must be {low['memory_gb']}-{LIMITS['memory_gb']} GB for {label}")
+    if not low["disk_gb"] <= disk_gb <= LIMITS["disk_gb"]:
+        raise HTTPException(400, f"Disk must be {low['disk_gb']}-{LIMITS['disk_gb']} GB for {label}")
+
+
+class TemplateBody(BaseModel):
+    label: str
+    cores: int
+    memory_gb: int
+    disk_gb: int
+    iso: str | None = None
+    image_index: int | None = None
+
+
+ISO = re.compile(r"[a-z0-9][a-z0-9_.-]*:iso/[^/\s]+\.iso", re.IGNORECASE)
+
+
+@app.put("/api/templates/{id}")
+def update_template(id: str, body: TemplateBody):
+    t = db.get_template(id)
+    if not t:
+        raise HTTPException(404, "No such template")
+    label = body.label.strip()
+    if not 1 <= len(label) <= 40:
+        raise HTTPException(400, "Give it a name, 40 characters at most")
+    _check_size(t["kind"], label, body.cores, body.memory_gb, body.disk_gb)
+    fields = {"label": label, "cores": body.cores, "memory_gb": body.memory_gb, "disk_gb": body.disk_gb}
+    if t["kind"] == "windows":
+        iso = (body.iso or "").strip()
+        if not ISO.fullmatch(iso):
+            raise HTTPException(400, "ISO looks like local:iso/WinServer2025-eval.iso")
+        if not body.image_index or not 1 <= body.image_index <= 20:
+            raise HTTPException(400, "Edition is the image index in install.wim, 1-20")
+        fields |= {"iso": iso, "image_index": body.image_index}
+    db.update_template(id, **fields)
+    return _template_view(db.get_template(id))
+
+
+# ---------- VMs ----------
+#
+# The list is every VM on the node, whoever made it. The ones homecloud made (a row in `vms`)
+# also carry where their create or delete is up to, and a log.
+
+GB = 1024 ** 3
+
+
+def _view(vmid: int | None, live: dict | None, row: dict | None, names: dict[str, str]) -> dict:
+    live, f = live or {}, provision.facts.get(vmid, {}) if vmid else {}
+    view = {
+        "vmid": vmid, "name": live.get("name") or (row or {}).get("name"),
+        "power": live.get("status"), "uptime": live.get("uptime", 0),
+        "cores": live.get("maxcpu"), "memory_gb": round(live.get("maxmem", 0) / GB) or None,
+        "disk_gb": round(live.get("maxdisk", 0) / GB) or None,
+        "ip": f.get("ip"), "protected": f.get("protected", False), "windows": f.get("windows"),
+        "homecloud": row is not None, "state": "ready", "label": None,
     }
+    if row:
+        view |= {
+            "state": row["state"], "step": row["step"], "error": row["error"],
+            "os": row["os"], "windows": row["os"] == "windows", "label": names.get(row["template"]),
+            "ip": view["ip"] or row["ip"], "created_at": row["created_at"].isoformat(),
+            "last_event": row.get("last_event"), "last_level": row.get("last_level"),
+        }
+        if not live:  # not made yet, or already gone: what was asked for
+            view |= {"name": row["name"], "cores": row["cores"], "memory_gb": row["memory_mb"] // 1024,
+                     "disk_gb": row["disk_gb"]}
+    return view
 
 
 @app.get("/api/vms")
 def list_vms():
-    vms = db.list_vms()
+    rows = {r["vmid"]: r for r in db.list_vms()}
+    names = {t["id"]: t["label"] for t in db.templates()}
     try:
         live = pve.status_by_vmid()
         reachable = True
     except Exception:
         logging.getLogger("homecloud").warning("Proxmox unreachable", exc_info=True)
         live, reachable = {}, False
-    return {"proxmox": reachable, "vms": [_view(v, live.get(v["vmid"])) for v in vms]}
+    vms = [_view(vmid, info, rows.get(vmid), names) for vmid, info in live.items()]
+    # Ours, but not (or no longer) on Proxmox: being made, failed early, or being deleted.
+    vms += [_view(vmid, None, row, names) for vmid, row in rows.items() if vmid not in live]
+    vms.sort(key=lambda v: v["vmid"] or 0)
+    return {"proxmox": reachable, "vms": vms}
 
 
 class NewVM(BaseModel):
     name: str
-    os: str
+    template: str
     cores: int
     memory_gb: int
     disk_gb: int
@@ -178,75 +244,95 @@ def create_vm(body: NewVM):
     name = body.name.strip().lower()
     if not NAME.fullmatch(name):
         raise HTTPException(400, "Names are 1-15 lowercase letters, digits or hyphens, starting with a letter")
-    if body.os not in OSES:
-        raise HTTPException(400, "OS must be ubuntu or windows")
-    spec = OSES[body.os]
-    if not 1 <= body.cores <= LIMITS["cores"]:
-        raise HTTPException(400, f"Cores must be 1-{LIMITS['cores']}")
-    if not spec["min_memory_gb"] <= body.memory_gb <= LIMITS["memory_gb"]:
-        raise HTTPException(400, f"Memory must be {spec['min_memory_gb']}-{LIMITS['memory_gb']} GB for {spec['label']}")
-    if not spec["min_disk_gb"] <= body.disk_gb <= LIMITS["disk_gb"]:
-        raise HTTPException(400, f"Disk must be {spec['min_disk_gb']}-{LIMITS['disk_gb']} GB for {spec['label']}")
-    if body.os == "windows" and not config.WINDOWS_ADMIN_PASSWORD:
+    t = db.get_template(body.template)
+    if not t:
+        raise HTTPException(400, "No such template")
+    _check_size(t["kind"], t["label"], body.cores, body.memory_gb, body.disk_gb)
+    if t["kind"] == "windows" and not config.WINDOWS_ADMIN_PASSWORD:
         raise HTTPException(400, "Set HOMECLOUD_WINDOWS_ADMIN_PASSWORD first")
-    if body.os == "ubuntu" and not config.SSH_KEYS:
+    if t["kind"] == "ubuntu" and not config.SSH_KEYS:
         raise HTTPException(400, "Set HOMECLOUD_SSH_KEYS first, or you couldn't sign in to it")
+    if db.get_vm(name):
+        raise HTTPException(409, f"There's already a VM called {name}")
+    # The VM ID is picked now, so the VM can be found by it from the start.
     try:
-        db.add_vm(name, body.os, body.cores, body.memory_gb * 1024, body.disk_gb)
+        vmid = pve.free_vmid(config.VMID_START, db.used_vmids())
+        db.add_vm(name, t["id"], body.cores, body.memory_gb * 1024, body.disk_gb, vmid)
     except db.Exists:
         raise HTTPException(409, f"There's already a VM called {name}") from None
-    db.add_event(name, f"Asked for: {spec['label']}, {body.cores} vCPU, {body.memory_gb} GB memory, "
-                       f"{body.disk_gb} GB disk")
-    return _view(db.get_vm(name), None)
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(409, "Another VM just took that VM ID; try again") from None
+    db.add_event(name, f"Asked for: {t['label']}, {body.cores} vCPU, {body.memory_gb} GB memory, "
+                       f"{body.disk_gb} GB disk; VM ID {vmid}")
+    return {"vmid": vmid, "name": name}
 
 
-def _ready_vm(name: str) -> dict:
-    vm = db.get_vm(name)
-    if not vm:
+def _power(vmid: int, verb: str, fn) -> dict:
+    row = db.get_vm_by_vmid(vmid)
+    if row and row["state"] != "ready":
+        raise HTTPException(409, f"{row['name']} is {row['state']}")
+    if not row and vmid not in pve.status_by_vmid():
         raise HTTPException(404, "No such VM")
-    if vm["state"] != "ready":
-        raise HTTPException(409, f"{name} is {vm['state']}")
-    return vm
-
-
-def _power(name: str, verb: str, fn) -> dict:
-    vm = _ready_vm(name)
     try:
-        fn(vm["vmid"])
+        fn(vmid)
     except Exception as e:
-        db.add_event(name, f"{verb} failed: {e}", "error")
+        if row:
+            db.add_event(row["name"], f"{verb} failed: {e}", "error")
         raise HTTPException(502, f"{verb} failed: {e}") from None
-    db.add_event(name, f"{verb}: done")
+    if row:
+        db.add_event(row["name"], f"{verb}: done")
     return {"ok": True}
 
 
-@app.post("/api/vms/{name}/start")
-def start_vm(name: str):
-    return _power(name, "Start", pve.start)
+@app.post("/api/vms/{vmid}/start")
+def start_vm(vmid: int):
+    return _power(vmid, "Start", pve.start)
 
 
-@app.post("/api/vms/{name}/shutdown")
-def shutdown_vm(name: str):
-    return _power(name, "Shut down", pve.shutdown)
+@app.post("/api/vms/{vmid}/shutdown")
+def shutdown_vm(vmid: int):
+    return _power(vmid, "Shut down", pve.shutdown)
 
 
-@app.delete("/api/vms/{name}", status_code=202)
-def delete_vm(name: str):
-    """Mark it for deletion; the worker stops it and deletes it and its disks."""
-    if not db.get_vm(name):
+@app.post("/api/vms/{vmid}/reboot")
+def reboot_vm(vmid: int):
+    return _power(vmid, "Reboot", pve.reboot)
+
+
+@app.delete("/api/vms/{vmid}", status_code=202)
+def delete_vm(vmid: int):
+    """Any VM, unless it has Protection on in Proxmox.
+
+    One homecloud made goes to the worker, which also cleans up its install ISO and log. Any
+    other is stopped and handed to Proxmox to delete, here and now.
+    """
+    row = db.get_vm_by_vmid(vmid)
+    exists = vmid in pve.status_by_vmid()
+    if not row and not exists:
         raise HTTPException(404, "No such VM")
-    db.update_vm(name, state="deleting", error=None)
-    db.add_event(name, "Delete asked for")
+    if exists and pve.protected(vmid):
+        raise HTTPException(409, f"VM {vmid} has Protection on in Proxmox (Options → Protection)")
+    if row:
+        db.update_vm(row["name"], state="deleting", error=None)
+        db.add_event(row["name"], "Delete asked for")
+        return {"ok": True}
+    try:
+        pve.stop(vmid)
+        pve.destroy(vmid, wait=False)
+    except Exception as e:
+        raise HTTPException(502, f"Delete failed: {e}") from None
+    provision.facts.pop(vmid, None)
     return {"ok": True}
 
 
-@app.get("/api/vms/{name}/events")
-def vm_events(name: str, after: int = 0):
-    """The VM's log, oldest first. With *after* (the last id you have), only what's new."""
-    if not db.get_vm(name):
-        raise HTTPException(404, "No such VM")
+@app.get("/api/vms/{vmid}/events")
+def vm_events(vmid: int, after: int = 0):
+    """A homecloud VM's log, oldest first. With *after* (the last id you have), only what's new."""
+    row = db.get_vm_by_vmid(vmid)
+    if not row:
+        raise HTTPException(404, "No log: homecloud didn't make this VM")
     return {"events": [{"id": e["id"], "at": e["at"].isoformat(), "level": e["level"], "message": e["message"]}
-                       for e in db.events(name, after)]}
+                       for e in db.events(row["name"], after)]}
 
 
 # ---------- local dev: serve the pages too ----------

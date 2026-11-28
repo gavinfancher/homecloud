@@ -22,16 +22,26 @@
     <div class="page-head">
       <div>
         <h1>Virtual machines</h1>
-        <p>Ubuntu 26.04 or Windows 11 on Proxmox, with a LAN address from DHCP.</p>
+        <p>Every VM on Proxmox. New ones start from a template and get a LAN address from DHCP.</p>
       </div>
       <span class="spacer"></span>
+      <button class="btn" id="edit-templates" type="button">Templates</button>
       <button class="btn primary" id="new-vm" type="button">New VM</button>
+    </div>
+
+    <div class="create panel" id="templates" hidden>
+      <div>
+        <p class="label">Templates</p>
+        <p class="muted" style="margin: 0; font-size: 13px">What New VM starts from. Sizes are the defaults;
+          you can change them per VM. Passwords and SSH keys are in Infisical.</p>
+      </div>
+      <div id="template-list" class="template-list"></div>
     </div>
 
     <form class="create panel" id="create" hidden autocomplete="off">
       <div>
-        <p class="label">Operating system</p>
-        <div class="choices" id="os-choices"></div>
+        <p class="label">Template</p>
+        <div class="choices" id="template-choices"></div>
       </div>
       <div class="field" style="max-width: 320px">
         <label for="name">Name</label>
@@ -40,14 +50,13 @@
       </div>
       <div>
         <p class="label">Size</p>
-        <div class="choices" id="presets" style="margin-bottom: 12px"></div>
         <div class="row">
           <div class="field"><label for="cores">vCPUs</label><input id="cores" name="cores" type="number" min="1" required></div>
           <div class="field"><label for="memory_gb">Memory (GB)</label><input id="memory_gb" name="memory_gb" type="number" min="1" required></div>
           <div class="field"><label for="disk_gb">Disk (GB)</label><input id="disk_gb" name="disk_gb" type="number" min="1" required></div>
         </div>
       </div>
-      <p class="muted" id="os-note" style="margin: 0; font-size: 13px"></p>
+      <p class="muted" id="template-note" style="margin: 0; font-size: 13px"></p>
       <div class="actions">
         <button class="btn primary" type="submit" id="create-submit">Create</button>
         <button class="btn" type="button" id="create-cancel">Cancel</button>

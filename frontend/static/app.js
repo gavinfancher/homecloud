@@ -1,9 +1,10 @@
-// The VMs page: a list that refreshes itself, and the form to make a new one.
+// The VMs page: every VM on the node in a list that refreshes itself, the form to make a new
+// one from a template, and the template editor.
 // Everything here is built with textContent, never innerHTML, so nothing from the API is
 // ever treated as markup.
 
 let cfg = null;
-let os = 'ubuntu';
+let tpl = null;  // the template picked in the form
 const $ = id => document.getElementById(id);
 
 function el(tag, attrs = {}, ...children) {
@@ -87,10 +88,12 @@ function copyButton(text, label) {
 
 function ipLine(vm) {
   if (!vm.ip) return null;
-  const how = vm.os === 'ubuntu' ? `ssh ubuntu@${vm.ip}` : `RDP · Administrator`;
+  // How to get in, for the VMs homecloud made (it knows their accounts).
+  const how = !vm.homecloud ? null
+    : vm.os === 'ubuntu' ? `ssh ubuntu@${vm.ip}` : `RDP or ssh Administrator@${vm.ip}`;
   return el('div', { class: 'vm-ip' },
     el('span', { class: 'mono' }, vm.ip), copyButton(vm.ip, 'Copy IP'),
-    el('span', { class: 'vm-connect' }, how));
+    how && el('span', { class: 'vm-connect' }, how));
 }
 
 // The VM's page in the Proxmox UI (Summary, with Console, Hardware and the rest one click away).
@@ -101,7 +104,7 @@ function proxmoxUrl(vm) {
 
 // ---------- each VM's log ----------
 
-// Open log panels, by VM name. A panel stays open across refreshes and only fetches what's new.
+// Open log panels, by VM ID. A panel stays open across refreshes and only fetches what's new.
 const logs = new Map();
 
 function logLine(e) {
@@ -115,7 +118,7 @@ function logText(l) {
   return l.lines.map(e => `${e.at}  ${e.level.toUpperCase().padEnd(5)}  ${e.message}`).join('\n');
 }
 
-function openLog(name) {
+function openLog(vmid, name) {
   const body = el('div', { class: 'log-body', role: 'log' }, el('div', { class: 'log-empty' }, 'Loading…'));
   const l = { after: 0, lines: [], body, scroll: null };
   const copy = el('button', { class: 'btn small', type: 'button', onclick: async e => {
@@ -124,12 +127,12 @@ function openLog(name) {
   } }, 'Copy log');
   l.panel = el('div', { class: 'vm-log' },
     el('div', { class: 'log-head' }, el('span', { class: 'label' }, 'Log'), copy), body);
-  logs.set(name, l);
+  logs.set(vmid, l);
 }
 
-async function loadLog(name) {
-  const l = logs.get(name);
-  const { events } = await auth.api(`/api/vms/${encodeURIComponent(name)}/events?after=${l.after}`);
+async function loadLog(vmid) {
+  const l = logs.get(vmid);
+  const { events } = await auth.api(`/api/vms/${vmid}/events?after=${l.after}`);
   if (!events.length) {
     if (!l.lines.length) l.body.replaceChildren(el('div', { class: 'log-empty' }, 'Nothing logged yet.'));
     return;
@@ -150,43 +153,54 @@ async function act(button, fn) {
   finally { button.disabled = false; }
 }
 
+function powerButton(vm, path, text) {
+  return el('button', { class: 'btn small', type: 'button', onclick: e =>
+    act(e.target, () => auth.api(`/api/vms/${vm.vmid}/${path}`, { method: 'POST' })) }, text);
+}
+
+function osText(vm) {
+  if (vm.label) return vm.label;
+  return vm.windows == null ? '' : vm.windows ? 'Windows' : 'Linux';
+}
+
 function vmRow(vm) {
   const [dot, ...text] = status(vm);
   const actions = [];
-  if (vm.state === 'ready') {
-    if (vm.power === 'running') {
-      actions.push(el('button', { class: 'btn small', type: 'button', onclick: e =>
-        act(e.target, () => auth.api(`/api/vms/${vm.name}/shutdown`, { method: 'POST' })) }, 'Shut down'));
-    } else {
-      actions.push(el('button', { class: 'btn small', type: 'button', onclick: e =>
-        act(e.target, () => auth.api(`/api/vms/${vm.name}/start`, { method: 'POST' })) }, 'Start'));
-    }
+  if (vm.state === 'ready' && vm.power) {
+    if (vm.power === 'running') actions.push(powerButton(vm, 'shutdown', 'Shut down'), powerButton(vm, 'reboot', 'Reboot'));
+    else actions.push(powerButton(vm, 'start', 'Start'));
   }
-  if (vm.vmid && cfg) {
+  if (vm.vmid && vm.power && cfg) {
     // Only opens from the LAN or tailnet, where the Proxmox UI is.
     actions.push(el('a', { class: 'btn small', target: '_blank', rel: 'noopener', href: proxmoxUrl(vm),
       title: `VM ${vm.vmid} in the Proxmox UI` }, 'Proxmox ↗'));
   }
-  const open = logs.has(vm.name);
-  actions.push(el('button', { class: 'btn small', type: 'button', 'aria-expanded': String(open), onclick: () => {
-    if (open) logs.delete(vm.name); else openLog(vm.name);
-    refresh();
-  } }, open ? 'Hide log' : 'Log'));
-  if (vm.state !== 'deleting') {
+  if (vm.homecloud) {
+    const open = logs.has(vm.vmid);
+    actions.push(el('button', { class: 'btn small', type: 'button', 'aria-expanded': String(open), onclick: () => {
+      if (open) logs.delete(vm.vmid); else openLog(vm.vmid, vm.name);
+      refresh();
+    } }, open ? 'Hide log' : 'Log'));
+  }
+  if (vm.protected) {
+    actions.push(el('button', { class: 'btn small', type: 'button', disabled: '',
+      title: 'Protection is on in Proxmox (Options → Protection)' }, 'Protected'));
+  } else if (vm.state !== 'deleting') {
     actions.push(el('button', { class: 'btn small danger', type: 'button', onclick: e => {
-      if (confirm(`Delete ${vm.name}? Its disk is deleted too. This can't be undone.`)) {
-        act(e.target, () => auth.api(`/api/vms/${vm.name}`, { method: 'DELETE' }));
+      if (confirm(`Delete ${vm.name} (VM ${vm.vmid})? Its disks are deleted too. This can't be undone.`)) {
+        act(e.target, () => auth.api(`/api/vms/${vm.vmid}`, { method: 'DELETE' }));
       }
     } }, 'Delete'));
   }
 
+  const sub = [osText(vm), vm.vmid && `VM ${vm.vmid}`].filter(Boolean).join(' · ');
   return el('div', { class: 'vm' },
     el('div', {},
       el('div', { class: 'vm-name' }, vm.name),
-      el('div', { class: 'vm-sub' }, vm.os_label + (vm.vmid ? ` · VM ${vm.vmid}` : '')),
+      el('div', { class: 'vm-sub' }, sub),
       ipLine(vm),
     ),
-    el('div', { class: 'vm-sub' }, `${vm.cores} vCPU · ${vm.memory_gb} GB · ${vm.disk_gb} GB disk`),
+    el('div', { class: 'vm-sub' }, vm.cores ? `${vm.cores} vCPU · ${vm.memory_gb} GB · ${vm.disk_gb} GB disk` : ''),
     el('div', {},
       el('div', { class: 'vm-status' }, el('span', { class: 'dot ' + dot }), el('span', {}, text)),
       vm.error && el('div', { class: 'vm-error' }, vm.error),
@@ -206,15 +220,15 @@ async function refresh() {
     const data = await auth.api('/api/vms');
     $('pve-down').hidden = data.proxmox;
     const list = $('vms');
-    const names = new Set(data.vms.map(v => v.name));
-    for (const name of logs.keys()) if (!names.has(name)) logs.delete(name);  // VM's gone
+    const ids = new Set(data.vms.map(v => v.vmid));
+    for (const id of logs.keys()) if (!ids.has(id)) logs.delete(id);  // VM's gone
     for (const l of logs.values()) l.scroll = l.body.scrollTop;  // re-adding a node resets it
     list.replaceChildren(...(data.vms.length
-      ? data.vms.flatMap(vm => logs.has(vm.name) ? [vmRow(vm), logs.get(vm.name).panel] : [vmRow(vm)])
+      ? data.vms.flatMap(vm => logs.has(vm.vmid) ? [vmRow(vm), logs.get(vm.vmid).panel] : [vmRow(vm)])
       : [el('div', { class: 'empty' }, 'No VMs yet. Make one with New VM.')]));
     for (const l of logs.values()) if (l.scroll != null) l.body.scrollTop = l.scroll;
     busy = data.vms.some(v => v.state === 'creating' || v.state === 'deleting');
-    await Promise.all([...logs.keys()].map(name => loadLog(name).catch(() => {})));
+    await Promise.all([...logs.keys()].map(id => loadLog(id).catch(() => {})));
   } catch (e) {
     $('vms').replaceChildren(el('div', { class: 'empty' }, 'Couldn’t load VMs: ' + e.message));
   }
@@ -229,44 +243,87 @@ function pressed(container, value) {
   for (const b of container.children) b.setAttribute('aria-pressed', String(b.dataset.value === value));
 }
 
-function setSize(p) {
-  const min = cfg.oses[os];
-  $('cores').value = p.cores;
-  $('memory_gb').value = Math.max(p.memory_gb, min.min_memory_gb);
-  $('disk_gb').value = Math.max(p.disk_gb, min.min_disk_gb);
-  pressed($('presets'), p.label);
-}
+const NOTES = {
+  ubuntu: ['HOMECLOUD_SSH_KEYS isn’t set, so Ubuntu VMs can’t be made yet.',
+    'Ubuntu cloud image. Sign in as ubuntu with your SSH key; there’s no password.'],
+  windows: ['HOMECLOUD_WINDOWS_ADMIN_PASSWORD isn’t set, so Windows VMs can’t be made yet.',
+    'Unattended install, 20–40 minutes. RDP in as Administrator with the password from Infisical, ' +
+    'or ssh Administrator@ with your key. Ping and SSH are open.'],
+};
 
-function chooseOs(value) {
-  os = value;
-  pressed($('os-choices'), value);
-  const min = cfg.oses[os];
-  $('memory_gb').min = min.min_memory_gb; $('memory_gb').max = cfg.limits.memory_gb;
-  $('disk_gb').min = min.min_disk_gb; $('disk_gb').max = cfg.limits.disk_gb;
+function chooseTemplate(id) {
+  const t = cfg.templates.find(t => t.id === id);
+  tpl = t.id;
+  pressed($('template-choices'), id);
   $('cores').max = cfg.limits.cores;
-  setSize({
-    label: '', cores: +$('cores').value || 2,
-    memory_gb: +$('memory_gb').value || 4, disk_gb: +$('disk_gb').value || 40,
-  });
-  const notReady = os === 'windows' ? !cfg.windows_ready : !cfg.ubuntu_ready;
-  $('os-note').textContent = os === 'windows'
-    ? (notReady ? 'HOMECLOUD_WINDOWS_ADMIN_PASSWORD isn’t set, so Windows VMs can’t be made yet.'
-      : 'Unattended install from the Windows 11 ISO. Sign in as Administrator with the password from Infisical. Needs 64 GB of disk and 4 GB of memory.')
-    : (notReady ? 'HOMECLOUD_SSH_KEYS isn’t set, so Ubuntu VMs can’t be made yet.'
-      : 'Ubuntu 26.04 cloud image. Sign in as ubuntu with your SSH key; there’s no password.');
+  $('memory_gb').min = t.min_memory_gb; $('memory_gb').max = cfg.limits.memory_gb;
+  $('disk_gb').min = t.min_disk_gb; $('disk_gb').max = cfg.limits.disk_gb;
+  $('cores').value = t.cores; $('memory_gb').value = t.memory_gb; $('disk_gb').value = t.disk_gb;
+  const notReady = t.kind === 'windows' ? !cfg.windows_ready : !cfg.ubuntu_ready;
+  $('template-note').textContent = NOTES[t.kind][notReady ? 0 : 1];
   $('create-submit').disabled = notReady;
 }
 
 function buildForm() {
-  $('os-choices').replaceChildren(...Object.entries(cfg.oses).map(([value, o]) =>
-    el('button', { class: 'choice', type: 'button', 'data-value': value, onclick: () => chooseOs(value) }, o.label)));
-  $('presets').replaceChildren(...cfg.presets.map(p =>
-    el('button', { class: 'choice', type: 'button', 'data-value': p.label, onclick: () => setSize(p) },
-      p.label, el('small', {}, `${p.cores} vCPU · ${p.memory_gb} GB · ${p.disk_gb} GB`))));
-  for (const id of ['cores', 'memory_gb', 'disk_gb']) $(id).addEventListener('input', () => pressed($('presets'), ''));
-  setSize(cfg.presets[1]);
-  chooseOs('ubuntu');
+  $('template-choices').replaceChildren(...cfg.templates.map(t =>
+    el('button', { class: 'choice', type: 'button', 'data-value': t.id, onclick: () => chooseTemplate(t.id) },
+      t.label, el('small', {}, `${t.cores} vCPU · ${t.memory_gb} GB · ${t.disk_gb} GB`))));
+  chooseTemplate(cfg.templates.some(t => t.id === tpl) ? tpl : cfg.templates[0].id);
 }
+
+// ---------- the template editor ----------
+
+function num(name, value, min, max) {
+  return el('input', { name, type: 'number', value, min, max, required: '' });
+}
+
+function field(label, input) {
+  return el('div', { class: 'field' }, el('label', {}, label, input));
+}
+
+function templateForm(t) {
+  const err = el('span', { class: 'error-text', hidden: '' });
+  const win = t.kind === 'windows';
+  const form = el('form', { class: 'template', autocomplete: 'off' },
+    el('div', { class: 'row' },
+      field('Name', el('input', { name: 'label', type: 'text', value: t.label, maxlength: 40, required: '' })),
+      field('vCPUs', num('cores', t.cores, 1, cfg.limits.cores)),
+      field('Memory (GB)', num('memory_gb', t.memory_gb, t.min_memory_gb, cfg.limits.memory_gb)),
+      field('Disk (GB)', num('disk_gb', t.disk_gb, t.min_disk_gb, cfg.limits.disk_gb)),
+    ),
+    win && el('div', { class: 'row' },
+      field('Install ISO', el('input', { name: 'iso', type: 'text', class: 'mono', value: t.iso, required: '' })),
+      field('Edition (image index)', num('image_index', t.image_index, 1, 20)),
+    ),
+    el('div', { class: 'actions' }, el('button', { class: 'btn small primary', type: 'submit' }, 'Save'), err),
+  );
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = e.target, button = f.querySelector('button');
+    err.hidden = true; button.disabled = true;
+    try {
+      await auth.api(`/api/templates/${t.id}`, { method: 'PUT', body: JSON.stringify({
+        label: f.label.value.trim(), cores: +f.cores.value, memory_gb: +f.memory_gb.value, disk_gb: +f.disk_gb.value,
+        iso: win ? f.iso.value.trim() : null, image_index: win ? +f.image_index.value : null,
+      }) });
+      cfg = await auth.api('/api/config');
+      buildForm(); buildTemplates();
+    } catch (ex) {
+      err.textContent = ex.message; err.hidden = false; button.disabled = false;
+    }
+  });
+  return form;
+}
+
+function buildTemplates() {
+  $('template-list').replaceChildren(...cfg.templates.map(templateForm));
+}
+
+$('edit-templates').onclick = () => {
+  const panel = $('templates');
+  panel.hidden = !panel.hidden;
+  if (!panel.hidden) buildTemplates();
+};
 
 $('new-vm').onclick = () => { $('create').hidden = false; $('new-vm').hidden = true; $('name').focus(); };
 $('create-cancel').onclick = () => { $('create').hidden = true; $('new-vm').hidden = false; $('create-error').hidden = true; };
@@ -279,7 +336,7 @@ $('create').addEventListener('submit', async e => {
   $('create-submit').disabled = true;
   try {
     await auth.api('/api/vms', { method: 'POST', body: JSON.stringify({
-      name: $('name').value.trim(), os,
+      name: $('name').value.trim(), template: tpl,
       cores: +f.cores.value, memory_gb: +f.memory_gb.value, disk_gb: +f.disk_gb.value,
     }) });
     $('name').value = '';
@@ -300,6 +357,7 @@ $('sign-out').onclick = () => auth.signOut();
     buildForm();
   } catch (e) {
     $('new-vm').disabled = true;
+    $('edit-templates').disabled = true;
   }
   refresh();
 })();

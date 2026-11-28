@@ -37,8 +37,6 @@ PROXMOX_DISK_STORAGE = _env("HOMECLOUD_PROXMOX_DISK_STORAGE", "local-lvm")
 # Directory storage for ISOs and downloaded cloud images: needs the "iso" and "import" content types.
 PROXMOX_FILE_STORAGE = _env("HOMECLOUD_PROXMOX_FILE_STORAGE", "homecloud")
 PROXMOX_BRIDGE = _env("HOMECLOUD_PROXMOX_BRIDGE", "vmbr0")
-# Every VM homecloud makes goes in this pool; the API token only has rights on it.
-PROXMOX_POOL = _env("HOMECLOUD_PROXMOX_POOL", "homecloud")
 # The web UI, for the "console" link on each VM. Only reachable on the LAN or tailnet.
 PROXMOX_UI = _env("HOMECLOUD_PROXMOX_UI", "https://pve.ad.gavinf.com:8006")
 # New VMs get the lowest free id at or above this, so they're easy to tell apart.
@@ -50,17 +48,14 @@ UBUNTU_IMAGE_URL = _env(
     "HOMECLOUD_UBUNTU_IMAGE_URL",
     "https://cloud-images.ubuntu.com/releases/resolute/release-20261016/ubuntu-26.04-server-cloudimg-amd64.img",
 )
-# Public keys allowed to SSH in as `ubuntu`, one per line. Ubuntu VMs have no password.
+# Public keys allowed to SSH in, one per line: as `ubuntu` on Ubuntu VMs (which have no
+# password), and as Administrator on Windows VMs.
 SSH_KEYS = [k.strip() for k in _env("HOMECLOUD_SSH_KEYS").splitlines() if k.strip()]
 
 # --- Windows --------------------------------------------------------------------------------
-# The Windows 11 install ISO, already on the Proxmox host.
-WINDOWS_ISO = _env("HOMECLOUD_WINDOWS_ISO", "local:iso/Win11-Enterprise-eval.iso")
-# Local Administrator password on every Windows VM.
+# Which ISO and edition each Windows template installs is in the templates table (db.py), edited
+# from the UI. Every Windows VM gets this local Administrator password, and SSH_KEYS for SSH.
 WINDOWS_ADMIN_PASSWORD = _env("HOMECLOUD_WINDOWS_ADMIN_PASSWORD")
-# Index of the edition to install inside install.wim. The Enterprise eval ISO has just one.
-WINDOWS_IMAGE_INDEX = int(_env("HOMECLOUD_WINDOWS_IMAGE_INDEX", "1"))
-WINDOWS_TIMEZONE = _env("HOMECLOUD_WINDOWS_TIMEZONE", "Central Standard Time")
 # VirtIO guest tools, for the QEMU guest agent (how homecloud learns the VM is up, and its IP).
 VIRTIO_ISO_URL = _env(
     "HOMECLOUD_VIRTIO_ISO_URL",

@@ -10,7 +10,7 @@ def read_iso(data: bytes) -> dict[str, str]:
     iso = pycdlib.PyCdlib()
     iso.open_fp(io.BytesIO(data))
     files = {}
-    for name in ("user-data", "meta-data", "autounattend.xml"):
+    for name in ("user-data", "meta-data", "autounattend.xml", "homecloud-setup.ps1"):
         out = io.BytesIO()
         try:
             iso.get_file_from_iso_fp(out, joliet_path=f"/{name}")
@@ -33,9 +33,29 @@ def test_ubuntu_seed():
 def test_windows_answer_is_valid_xml_with_escaped_password():
     import xml.etree.ElementTree as ET
 
-    xml = read_iso(media.windows_answer("ad-client"))["autounattend.xml"]
-    root = ET.fromstring(xml)
+    files = read_iso(media.windows_answer("ad-client", 2))
+    root = ET.fromstring(files["autounattend.xml"])
     ns = {"u": "urn:schemas-microsoft-com:unattend"}
     assert root.find(".//u:ComputerName", ns).text == "AD-CLIENT"
+    assert root.find(".//u:TimeZone", ns).text == "Central Standard Time"
+    assert root.find(".//u:MetaData/u:Value", ns).text == "2"  # the template's edition
+    assert "homecloud-setup.ps1" in root.find(".//u:FirstLogonCommands//u:CommandLine", ns).text
     values = [v.text for v in root.findall(".//u:AdministratorPassword/u:Value", ns)]
     assert values == ["Pa<ss>&word1!"]  # escaped in the file, intact once parsed
+
+
+def test_windows_setup_script():
+    ps1 = read_iso(media.windows_answer("ws01", 1))["homecloud-setup.ps1"]
+    assert "-Value @('ssh-ed25519 AAAAtest test@laptop')" in ps1  # the same keys as Ubuntu
+    for part in ("FPS-ICMP4-ERQ-In", "OpenSSH.Server", "administrators_authorized_keys", "DefaultShell",
+                 "virtio-win-guest-tools.exe"):
+        assert part in ps1
+    # The guest tools go last: the agent answering is how homecloud knows setup is done.
+    assert ps1.index("virtio-win-guest-tools.exe") > ps1.index("DefaultShell")
+
+
+def test_setup_script_quotes_keys(monkeypatch):
+    from app import config
+
+    monkeypatch.setattr(config, "SSH_KEYS", ["ssh-ed25519 AAAA it's-me"])
+    assert "'ssh-ed25519 AAAA it''s-me'" in media.setup_ps1()

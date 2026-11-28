@@ -1,4 +1,7 @@
-"""Postgres: the VMs homecloud made, each one's log, and sign-in sessions.
+"""Postgres: the templates, the VMs homecloud made, each one's log, and sign-in sessions.
+
+A template is a preset a new VM starts from: what to install and a default size. There are
+three, seeded below; their fields can be edited from the UI, but they can't be added or removed.
 
 A VM's row is the source of truth for what homecloud is doing with it:
 
@@ -21,6 +24,24 @@ from psycopg_pool import ConnectionPool
 from app import config
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS templates (
+    id          text PRIMARY KEY,
+    kind        text NOT NULL CHECK (kind IN ('ubuntu', 'windows')),
+    label       text NOT NULL,
+    iso         text,          -- Windows: the install ISO on the Proxmox host
+    image_index int,           -- Windows: which edition inside install.wim
+    cores       int  NOT NULL,
+    memory_gb   int  NOT NULL,
+    disk_gb     int  NOT NULL,
+    position    int  NOT NULL
+);
+INSERT INTO templates (id, kind, label, iso, image_index, cores, memory_gb, disk_gb, position) VALUES
+    ('ubuntu', 'ubuntu', 'Ubuntu 26.04', NULL, NULL, 2, 4, 40, 1),
+    ('win11', 'windows', 'Windows 11 Enterprise', 'local:iso/Win11-Enterprise-eval.iso', 1, 4, 8, 64, 2),
+    -- Index 2 is Standard with Desktop Experience (1 is Server Core).
+    ('server2025', 'windows', 'Windows Server 2025', 'local:iso/WinServer2025-eval.iso', 2, 4, 8, 80, 3)
+ON CONFLICT (id) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS vms (
     name         text PRIMARY KEY,
     os           text NOT NULL CHECK (os IN ('ubuntu', 'windows')),
@@ -44,6 +65,10 @@ CREATE TABLE IF NOT EXISTS vm_events (
     level   text NOT NULL DEFAULT 'info' CHECK (level IN ('info', 'warn', 'error')),
     message text NOT NULL
 );
+-- Added with templates. Rows from before then were made from the Ubuntu or Windows 11 one.
+ALTER TABLE vms ADD COLUMN IF NOT EXISTS template text REFERENCES templates (id);
+UPDATE vms SET template = CASE os WHEN 'ubuntu' THEN 'ubuntu' ELSE 'win11' END WHERE template IS NULL;
+
 CREATE INDEX IF NOT EXISTS vm_events_vm_id ON vm_events (vm, id);
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -52,7 +77,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 """
 
-VM_FIELDS = "name, os, cores, memory_mb, disk_gb, vmid, state, step, step_started, ip, error, created_at"
+VM_FIELDS = "name, os, template, cores, memory_mb, disk_gb, vmid, state, step, step_started, ip, error, created_at"
 
 
 @cache
@@ -78,6 +103,27 @@ def ping() -> None:
         c.execute("SELECT 1")
 
 
+# ---------- templates ----------
+
+TEMPLATE_FIELDS = "id, kind, label, iso, image_index, cores, memory_gb, disk_gb"
+
+
+def templates() -> list[dict]:
+    with conn() as c:
+        return c.execute(f"SELECT {TEMPLATE_FIELDS} FROM templates ORDER BY position").fetchall()
+
+
+def get_template(id: str) -> dict | None:
+    with conn() as c:
+        return c.execute(f"SELECT {TEMPLATE_FIELDS} FROM templates WHERE id = %s", (id,)).fetchone()
+
+
+def update_template(id: str, **fields) -> None:
+    cols = ", ".join(f"{k} = %({k})s" for k in fields)
+    with conn() as c:
+        c.execute(f"UPDATE templates SET {cols} WHERE id = %(id)s", {**fields, "id": id})
+
+
 # ---------- vms ----------
 
 class Exists(Exception):
@@ -99,12 +145,19 @@ def get_vm(name: str) -> dict | None:
         return c.execute(f"SELECT {VM_FIELDS} FROM vms WHERE name = %s", (name,)).fetchone()
 
 
-def add_vm(name: str, os: str, cores: int, memory_mb: int, disk_gb: int) -> None:
+def add_vm(name: str, template: str, cores: int, memory_mb: int, disk_gb: int, vmid: int | None = None) -> None:
+    """A new VM row. *os* comes from the template: it's what the worker's steps depend on."""
     with conn() as c:
-        r = c.execute("INSERT INTO vms (name, os, cores, memory_mb, disk_gb) VALUES (%s, %s, %s, %s, %s) "
-                      "ON CONFLICT (name) DO NOTHING", (name, os, cores, memory_mb, disk_gb))
+        r = c.execute("INSERT INTO vms (name, os, template, cores, memory_mb, disk_gb, vmid) "
+                      "SELECT %s, kind, id, %s, %s, %s, %s FROM templates WHERE id = %s "
+                      "ON CONFLICT (name) DO NOTHING", (name, cores, memory_mb, disk_gb, vmid, template))
         if r.rowcount == 0:
             raise Exists(name)
+
+
+def get_vm_by_vmid(vmid: int) -> dict | None:
+    with conn() as c:
+        return c.execute(f"SELECT {VM_FIELDS} FROM vms WHERE vmid = %s", (vmid,)).fetchone()
 
 
 def update_vm(name: str, only_if: str | None = None, **fields) -> bool:

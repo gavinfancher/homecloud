@@ -25,7 +25,11 @@ def anon():
     db.init_schema()
     with db.conn() as c:
         c.execute("TRUNCATE vm_events, vms, sessions")
+        c.execute("DELETE FROM templates")  # re-seeded just below, unedited
+    db.init_schema()
     auth._failures.clear()
+    from app import provision
+    provision.facts.clear()
     return TestClient(main.app)
 
 
@@ -40,7 +44,6 @@ def client(anon):
 class FakePve:
     """Stands in for app.pve: remembers VMs in a dict instead of calling Proxmox."""
 
-    TAG = "homecloud"
     PveError = RuntimeError
 
     def __init__(self):
@@ -74,15 +77,22 @@ class FakePve:
     def virtio_iso(self, progress=None):
         return "local:iso/virtio.iso"
 
-    def create_ubuntu(self, vmid, name, cores, memory_mb, disk_gb, seed, image, *rest):
-        # Like Proxmox: created in the pool, untagged; finish() tags it.
-        self.vms[vmid] = {"name": name, "status": "stopped", "tags": "", "pool": "homecloud",
-                          "cds": {"ide2": seed}}
+    def facts(self, vmid):
+        v = self.vms[vmid]
+        return {"protected": v.get("protected", False), "windows": v.get("windows", False), "agent": True}
 
-    create_windows = create_ubuntu
+    def protected(self, vmid):
+        return self.facts(vmid)["protected"]
 
-    def finish(self, vmid, os, disk_gb):
-        self.vms[vmid]["tags"] = "homecloud"
+    def create_ubuntu(self, vmid, name, cores, memory_mb, disk_gb, seed, image):
+        self.vms[vmid] = {"name": name, "status": "stopped", "cds": {"ide2": seed}}
+
+    def create_windows(self, vmid, name, cores, memory_mb, disk_gb, iso, answer, virtio):
+        self.vms[vmid] = {"name": name, "status": "stopped", "windows": True,
+                          "cds": {"ide0": answer, "ide1": virtio, "ide2": iso}}
+
+    def grow_disk(self, vmid, disk_gb):
+        self.vms[vmid]["grown_to"] = disk_gb
 
     def status(self, vmid):
         return self.vms[vmid]["status"]
@@ -99,6 +109,9 @@ class FakePve:
     def shutdown(self, vmid):
         self.stop(vmid)
 
+    def reboot(self, vmid):
+        self.vms[vmid]["rebooted"] = True
+
     def lan_ip(self, vmid):
         return self.agent_ip
 
@@ -106,7 +119,9 @@ class FakePve:
         for d in drives:
             self.vms[vmid]["cds"].pop(d, None)
 
-    def destroy(self, vmid):
+    def destroy(self, vmid, wait=True):
+        if self.vms[vmid].get("protected"):
+            raise RuntimeError("can't remove VM - protection mode enabled")
         del self.vms[vmid]
 
 

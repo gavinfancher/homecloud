@@ -1,8 +1,9 @@
 """Everything homecloud asks of Proxmox, all through its API with one API token. No SSH.
 
-Every VM homecloud creates goes in the Proxmox pool `homecloud` and is tagged `homecloud`. The
-API token only has rights on that pool (see the README), and homecloud only touches VMs it has
-a row for, so the rest of the node (the k8s nodes, the DC, ...) is out of its reach.
+homecloud sees and powers every VM on the node, and can delete any of them except the ones
+with Protection on (VM -> Options -> Protection). Pools and tags are left to me, for
+organizing; homecloud never sets or reads them. See the README for the token's rights, and how
+a protected VM is also kept out of the token's reach.
 """
 
 import io
@@ -19,7 +20,6 @@ from proxmoxer import ProxmoxAPI
 
 from app import config
 
-TAG = "homecloud"
 # Tailscale and container bridges carry addresses that aren't the VM's LAN IP.
 _SKIP_IFACES = ("lo", "tailscale", "docker", "br-", "veth", "cni", "flannel", "loopback")
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
@@ -85,8 +85,24 @@ def wait_task(upid: str, timeout: int = 600, progress: Callable[[str], None] | N
 # ---------- reading ----------
 
 def status_by_vmid() -> dict[int, dict]:
-    """Every VM on the cluster, in one call: {vmid: {status, uptime, name, ...}}."""
-    return {r["vmid"]: r for r in api().cluster.resources.get(type="vm")}
+    """Every VM on the cluster, in one call: {vmid: {status, uptime, name, maxcpu, maxmem, ...}}.
+    Proxmox templates (the kind you clone) are left out."""
+    return {r["vmid"]: r for r in api().cluster.resources.get(type="vm") if not r.get("template")}
+
+
+def facts(vmid: int) -> dict:
+    """What the list needs from a VM's config: is it protected, is it Windows, does it have the
+    guest agent turned on."""
+    conf = qemu(vmid).config.get()
+    return {
+        "protected": bool(int(conf.get("protection") or 0)),
+        "windows": (conf.get("ostype") or "").startswith("w"),
+        "agent": (conf.get("agent") or "0").split(",")[0] in ("1", "enabled=1"),
+    }
+
+
+def protected(vmid: int) -> bool:
+    return facts(vmid)["protected"]
 
 
 def exists(vmid: int) -> bool:
@@ -96,8 +112,7 @@ def exists(vmid: int) -> bool:
 def free_vmid(start: int, also_taken: set[int]) -> int:
     """The lowest id at or above *start* that no VM on the cluster uses.
 
-    Asked of /cluster/nextid, which checks every VM, including ones this token can't see (it
-    only has rights on the homecloud pool, so cluster/resources hides the rest).
+    Asked of /cluster/nextid, which checks every VM on the cluster.
     """
     vmid = start
     for _ in range(1000):
@@ -209,7 +224,7 @@ def create_ubuntu(vmid: int, name: str, cores: int, memory_mb: int, disk_gb: int
     """A VM whose disk is the cloud *image*, with the *seed* ISO in its CD drive."""
     disk = config.PROXMOX_DISK_STORAGE
     wait_task(node().qemu.post(
-        vmid=vmid, name=name, pool=config.PROXMOX_POOL, ostype="l26", machine="q35", cpu="host",
+        vmid=vmid, name=name, ostype="l26", machine="q35", cpu="host",
         cores=cores, memory=memory_mb, agent="enabled=1",
         scsihw="virtio-scsi-single", scsi0=f"{disk}:0,import-from={image},discard=on,iothread=1",
         ide2=f"{seed},media=cdrom", boot="order=scsi0",
@@ -218,42 +233,32 @@ def create_ubuntu(vmid: int, name: str, cores: int, memory_mb: int, disk_gb: int
     ), timeout=900)
 
 
-def create_windows(vmid: int, name: str, cores: int, memory_mb: int, disk_gb: int, answer: str,
+def create_windows(vmid: int, name: str, cores: int, memory_mb: int, disk_gb: int, iso: str, answer: str,
                    virtio: str) -> None:
-    """Windows 11 wants UEFI with Secure Boot, a TPM 2.0 and q35. SATA disk and an Intel NIC,
-    so Setup has drivers for both without any extra disc. The answer file and the VirtIO tools
-    go in the other CD drives."""
+    """Windows 11 wants UEFI with Secure Boot, a TPM 2.0 and q35; Server 2025 is happy with the
+    same. SATA disk and an Intel NIC, so Setup has drivers for both without any extra disc. The
+    install *iso*, the answer file and the VirtIO tools go in the three CD drives."""
     disk = config.PROXMOX_DISK_STORAGE
     wait_task(node().qemu.post(
-        vmid=vmid, name=name, pool=config.PROXMOX_POOL, ostype="win11", machine="q35", bios="ovmf", cpu="host",
+        vmid=vmid, name=name, ostype="win11", machine="q35", bios="ovmf", cpu="host",
         cores=cores, memory=memory_mb, agent="enabled=1",
         efidisk0=f"{disk}:1,efitype=4m,pre-enrolled-keys=1",
         tpmstate0=f"{disk}:1,version=v2.0",
         sata0=f"{disk}:{disk_gb},discard=on",
         net0=f"e1000e,bridge={config.PROXMOX_BRIDGE}",
-        ide2=f"{config.WINDOWS_ISO},media=cdrom",
+        ide2=f"{iso},media=cdrom",
         ide0=f"{answer},media=cdrom",
         ide1=f"{virtio},media=cdrom",
         boot="order=sata0;ide2",
     ), timeout=900)
 
 
-def finish(vmid: int, os: str, disk_gb: int) -> None:
-    """The rest of creating a VM, once it exists and is in the pool. Safe to repeat.
-
-    Tags can't be set in the create call: Proxmox checks the tag permission on /vms/<id> alone,
-    before the VM joins the pool, and this token only has rights through the pool. Once the VM
-    is in the pool the same check passes.
-    """
-    conf = qemu(vmid).config.get()
-    if TAG not in (conf.get("tags") or "").split(";"):
-        qemu(vmid).config.put(tags=TAG)
-    if os == "ubuntu":
-        # The cloud image is a few GB; grow it to the size asked for (only ever up). Ubuntu
-        # grows its filesystem to fit on first boot.
-        size = re.search(r"size=(\d+)G", conf.get("scsi0", ""))
-        if not size or int(size.group(1)) < disk_gb:
-            wait_task(qemu(vmid).resize.put(disk="scsi0", size=f"{disk_gb}G"), timeout=300)
+def grow_disk(vmid: int, disk_gb: int) -> None:
+    """The Ubuntu cloud image is a few GB; grow it to the size asked for (only ever up). Ubuntu
+    grows its filesystem to fit on first boot. Safe to repeat."""
+    size = re.search(r"size=(\d+)G", qemu(vmid).config.get().get("scsi0", ""))
+    if not size or int(size.group(1)) < disk_gb:
+        wait_task(qemu(vmid).resize.put(disk="scsi0", size=f"{disk_gb}G"), timeout=300)
 
 
 # ---------- power ----------
@@ -284,6 +289,12 @@ def shutdown(vmid: int) -> None:
         qemu(vmid).status.shutdown.post(timeout=120, forceStop=1)
 
 
+def reboot(vmid: int) -> None:
+    """Ask the guest to restart (ACPI, or the agent). Returns once Proxmox has asked."""
+    if status(vmid) == "running":
+        qemu(vmid).status.reboot.post(timeout=120)
+
+
 def stop(vmid: int) -> None:
     if status(vmid) == "running":
         wait_task(qemu(vmid).status.stop.post(), timeout=120)
@@ -294,6 +305,9 @@ def eject(vmid: int, *drives: str) -> None:
     qemu(vmid).config.put(**{d: "none,media=cdrom" for d in drives})
 
 
-def destroy(vmid: int) -> None:
-    """Delete the VM and its disks. It must be stopped."""
-    wait_task(qemu(vmid).delete(purge=1, **{"destroy-unreferenced-disks": 1}), timeout=600)
+def destroy(vmid: int, wait: bool = True) -> None:
+    """Delete the VM and its disks. It must be stopped. Proxmox refuses if Protection is on.
+    With wait=False, returns once Proxmox has started the task."""
+    task = qemu(vmid).delete(purge=1, **{"destroy-unreferenced-disks": 1})
+    if wait:
+        wait_task(task, timeout=600)

@@ -14,11 +14,15 @@ Creating:
 
 Only one worker runs at a time, even with two pods during a rolling update: it holds a
 Postgres advisory lock for as long as it runs.
+
+Separately, every pod keeps a small cache of facts about every VM on the node (its IP, whether
+it's protected), refreshed in the background, for the list in the UI. See `facts`.
 """
 
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
@@ -30,7 +34,7 @@ log = logging.getLogger("homecloud.worker")
 
 LOCK_ID = 0x686F6D65  # "home"
 TICK = 5
-IP_REFRESH = 60
+FACTS_EVERY = 30
 # How long a VM may sit on one step before it's marked failed.
 TIMEOUTS = {
     ("ubuntu", "create"): 60 * 60,  # the first one downloads the cloud image
@@ -96,15 +100,16 @@ def step_create(vm: dict) -> bool:
         with doing(vm, f"Creating VM {vmid} ({spec}) with the cloud image as its disk"):
             pve.create_ubuntu(vmid, vm["name"], vm["cores"], vm["memory_mb"], vm["disk_gb"], seed, image)
     else:
+        t = db.get_template(vm["template"])
         with doing(vm, "Getting the VirtIO drivers ISO"):
             virtio = pve.virtio_iso(progress)
-        with doing(vm, "Uploading the answer ISO (autounattend.xml)"):
-            answer = pve.upload_iso(media.seed_iso_name(vmid), media.windows_answer(vm["name"]))
-        with doing(vm, f"Creating VM {vmid} ({spec}; UEFI, Secure Boot, TPM 2.0)"):
-            pve.create_windows(vmid, vm["name"], vm["cores"], vm["memory_mb"], vm["disk_gb"], answer, virtio)
-    grow = f" and growing the disk to {vm['disk_gb']} GB" if vm["os"] == "ubuntu" else ""
-    with doing(vm, f"Tagging it '{pve.TAG}'{grow}"):
-        pve.finish(vmid, vm["os"], vm["disk_gb"])
+        with doing(vm, f"Uploading the answer ISO (autounattend.xml, edition {t['image_index']}, setup script)"):
+            answer = pve.upload_iso(media.seed_iso_name(vmid), media.windows_answer(vm["name"], t["image_index"]))
+        with doing(vm, f"Creating VM {vmid} ({spec}; {t['iso']}; UEFI, Secure Boot, TPM 2.0)"):
+            pve.create_windows(vmid, vm["name"], vm["cores"], vm["memory_mb"], vm["disk_gb"], t["iso"], answer, virtio)
+    if vm["os"] == "ubuntu":
+        with doing(vm, f"Growing the disk to {vm['disk_gb']} GB"):
+            pve.grow_disk(vmid, vm["disk_gb"])
     return True
 
 
@@ -183,11 +188,10 @@ def advance(vm: dict) -> None:
 def remove(vm: dict) -> None:
     vmid = vm["vmid"]
     if vmid is not None and pve.exists(vmid):
-        # Ours if it's tagged homecloud or in the homecloud pool (a create that stopped before
-        # tagging leaves it in the pool, untagged).
-        info = pve.status_by_vmid()[vmid]
-        if pve.TAG not in (info.get("tags") or "").split(";") and info.get("pool") != config.PROXMOX_POOL:
-            raise pve.PveError(f"VM {vmid} isn't tagged '{pve.TAG}' or in pool '{config.PROXMOX_POOL}'; refusing to delete it")
+        # Checked before stopping it: Proxmox would refuse the delete anyway, but only after
+        # the stop.
+        if pve.protected(vmid):
+            raise pve.PveError(f"VM {vmid} has Protection on in Proxmox; refusing to delete it")
         with doing(vm, f"Stopping and destroying VM {vmid} and its disks"):
             pve.stop(vmid)
             pve.destroy(vmid)
@@ -215,7 +219,7 @@ def _record_failure(vm: dict, e: Exception) -> None:
         note(vm, "Proxmox's task log ended with:\n" + "\n".join(task_log), "error")
 
 
-def tick(last_refresh: dict[str, float]) -> None:
+def tick() -> None:
     for vm in db.vms_in("creating", "deleting"):
         try:
             if vm["state"] == "deleting":
@@ -225,15 +229,6 @@ def tick(last_refresh: dict[str, float]) -> None:
         except Exception as e:
             log.exception("%s: %s failed", vm["name"], vm["step"])
             _record_failure(vm, e)
-    # DHCP can hand out a new address, so check the ready ones now and then.
-    now = time.monotonic()
-    for vm in db.vms_in("ready"):
-        if now - last_refresh.get(vm["name"], 0) > IP_REFRESH:
-            last_refresh[vm["name"]] = now
-            ip = pve.lan_ip(vm["vmid"])
-            if ip and ip != vm["ip"]:
-                db.update_vm(vm["name"], only_if="ready", ip=ip)
-                note(vm, f"IP changed: {vm['ip'] or 'none'} → {ip}")
 
 
 def run(stop: threading.Event) -> None:
@@ -245,9 +240,8 @@ def run(stop: threading.Event) -> None:
                     stop.wait(TICK)
                     continue
                 log.info("worker running")
-                last_refresh: dict[str, float] = {}
                 while not stop.is_set():
-                    tick(last_refresh)
+                    tick()
                     lock_conn.execute("SELECT 1")  # notice a dropped connection (and lost lock)
                     stop.wait(TICK)
         except Exception:
@@ -255,7 +249,48 @@ def run(stop: threading.Event) -> None:
             stop.wait(TICK)
 
 
+# ---------- facts about every VM, for the list ----------
+
+# {vmid: {"ip", "protected", "windows"}}, for every VM on the node. Kept in memory: it's only
+# for showing, and rebuilt within FACTS_EVERY seconds of a pod starting. Asking a guest agent
+# that isn't running can take several seconds, so this runs on its own thread, not in the
+# request or the worker loop.
+facts: dict[int, dict] = {}
+
+
+def _facts_for(vmid: int, running: bool) -> dict:
+    f = pve.facts(vmid)
+    ip = pve.lan_ip(vmid) if running and f["agent"] else None
+    return {"ip": ip, "protected": f["protected"], "windows": f["windows"]}
+
+
+def refresh_facts() -> None:
+    vms = pve.status_by_vmid()
+    with ThreadPoolExecutor(8) as pool:
+        found = dict(zip(vms, pool.map(lambda v: _safe_facts(v, vms[v].get("status") == "running"), vms)))
+    facts.clear()
+    facts.update({vmid: f for vmid, f in found.items() if f is not None})
+
+
+def _safe_facts(vmid: int, running: bool) -> dict | None:
+    try:
+        return _facts_for(vmid, running)
+    except Exception:
+        log.warning("couldn't read VM %s", vmid, exc_info=True)
+        return facts.get(vmid)
+
+
+def run_facts(stop: threading.Event) -> None:
+    while not stop.is_set():
+        try:
+            refresh_facts()
+        except Exception:
+            log.warning("couldn't refresh VM facts", exc_info=True)
+        stop.wait(FACTS_EVERY)
+
+
 def start_thread() -> threading.Event:
     stop = threading.Event()
     threading.Thread(target=run, args=(stop,), name="worker", daemon=True).start()
+    threading.Thread(target=run_facts, args=(stop,), name="facts", daemon=True).start()
     return stop

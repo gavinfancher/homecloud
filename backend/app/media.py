@@ -5,7 +5,8 @@ the install answers itself, packs them into a tiny ISO, and uploads that like an
 
 - Ubuntu: a NoCloud seed (label `cidata`) with user-data and meta-data. Every Ubuntu cloud
   image reads it on first boot.
-- Windows: `autounattend.xml` at the root of a disc. Windows Setup searches every drive for it.
+- Windows: `autounattend.xml` at the root of a disc (Windows Setup searches every drive for it),
+  and `homecloud-setup.ps1`, which it runs at first logon: the base config every Windows VM gets.
 
 Both are deleted from Proxmox once the VM is up: the Windows one holds the admin password.
 """
@@ -68,19 +69,55 @@ def ubuntu_seed(hostname: str) -> bytes:
 
 # ---------- Windows ----------
 
-# Finds the VirtIO disc, whatever letter it got, and installs its guest tools: the drivers for
-# the virtio-serial port and the QEMU guest agent. When the agent answers, homecloud knows
-# Windows has finished installing.
-_INSTALL_GUEST_TOOLS = (
+TIMEZONE = "Central Standard Time"
+
+# The base config every Windows VM gets, on top of what autounattend.xml does (Administrator
+# password, RDP on). Run once at first logon. Its log is C:\Windows\Temp\homecloud-setup.log.
+SETUP_PS1 = r"""Start-Transcript C:\Windows\Temp\homecloud-setup.log
+
+# Answer ping.
+Enable-NetFirewallRule -Name FPS-ICMP4-ERQ-In
+
+# OpenSSH Server, signed in to as Administrator with the same keys as the Ubuntu VMs, landing in
+# PowerShell. Server 2025 ships it; Windows 11 fetches it from Windows Update.
+$cap = 'OpenSSH.Server~~~~0.0.1.0'
+if ((Get-WindowsCapability -Online -Name $cap).State -ne 'Installed') { Add-WindowsCapability -Online -Name $cap }
+Set-Service sshd -StartupType Automatic
+Start-Service sshd
+$keys = "$env:ProgramData\ssh\administrators_authorized_keys"
+Set-Content -Path $keys -Encoding ascii -Value @({keys})
+icacls $keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'
+New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -PropertyType String -Force `
+  -Value "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+if (-not (Get-NetFirewallRule -Name OpenSSH-Server-In-TCP -ErrorAction SilentlyContinue)) {
+  New-NetFirewallRule -Name OpenSSH-Server-In-TCP -DisplayName 'OpenSSH SSH Server (sshd)' `
+    -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow
+}
+Enable-NetFirewallRule -Name OpenSSH-Server-In-TCP
+
+# Last, the VirtIO guest tools (the virtio-serial driver and the QEMU guest agent), from whatever
+# letter their disc got. When the agent answers, homecloud knows setup is done.
+$d = Get-PSDrive -PSProvider FileSystem | Where-Object { Test-Path ($_.Root + 'virtio-win-guest-tools.exe') } |
+  Select-Object -First 1
+if ($d) { Start-Process -Wait ($d.Root + 'virtio-win-guest-tools.exe') -ArgumentList '/install','/passive','/norestart' }
+
+Stop-Transcript
+"""
+
+# Finds the answer disc, whatever letter it got, and runs the setup script from it.
+_RUN_SETUP = (
     "powershell -NoProfile -ExecutionPolicy Bypass -Command \""
-    "$d = Get-PSDrive -PSProvider FileSystem | Where-Object { Test-Path ($_.Root + 'virtio-win-guest-tools.exe') } "
-    "| Select-Object -First 1; "
-    "if ($d) { Start-Process -Wait ($d.Root + 'virtio-win-guest-tools.exe') -ArgumentList '/install','/passive','/norestart' }\""
+    "$d = Get-PSDrive -PSProvider FileSystem | Where-Object { Test-Path ($_.Root + 'homecloud-setup.ps1') } "
+    "| Select-Object -First 1; if ($d) { & ($d.Root + 'homecloud-setup.ps1') }\""
 )
 
+
+def setup_ps1() -> str:
+    keys = ", ".join("'" + k.replace("'", "''") + "'" for k in config.SSH_KEYS)
+    return SETUP_PS1.replace("{keys}", keys)
+
 AUTOUNATTEND = """<?xml version="1.0" encoding="utf-8"?>
-<!-- Windows 11, unattended. Built by homecloud from backend/app/media.py; same layout as the
-     answer files in the AD-at-home repo. -->
+<!-- Windows 11 or Server 2025, unattended. Built by homecloud from backend/app/media.py. -->
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
   <settings pass="windowsPE">
     <component name="Microsoft-Windows-International-Core-WinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
@@ -164,7 +201,7 @@ AUTOUNATTEND = """<?xml version="1.0" encoding="utf-8"?>
         <Password><Value>{password}</Value><PlainText>true</PlainText></Password>
       </AutoLogon>
       <FirstLogonCommands>
-        <SynchronousCommand wcm:action="add"><Order>1</Order><CommandLine>{install_guest_tools}</CommandLine></SynchronousCommand>
+        <SynchronousCommand wcm:action="add"><Order>1</Order><CommandLine>{run_setup}</CommandLine></SynchronousCommand>
         <!-- AutoLogon leaves the password in the registry; take it out. -->
         <SynchronousCommand wcm:action="add"><Order>2</Order><CommandLine>reg delete "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v DefaultPassword /f</CommandLine></SynchronousCommand>
         <SynchronousCommand wcm:action="add"><Order>3</Order><CommandLine>reg add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v AutoAdminLogon /t REG_SZ /d 0 /f</CommandLine></SynchronousCommand>
@@ -185,15 +222,16 @@ AUTOUNATTEND = """<?xml version="1.0" encoding="utf-8"?>
 """
 
 
-def autounattend(computer_name: str) -> str:
+def autounattend(computer_name: str, image_index: int) -> str:
     return AUTOUNATTEND.format(
         computer_name=escape(computer_name.upper()),
-        timezone=escape(config.WINDOWS_TIMEZONE),
-        image_index=config.WINDOWS_IMAGE_INDEX,
+        timezone=escape(TIMEZONE),
+        image_index=int(image_index),
         password=escape(config.WINDOWS_ADMIN_PASSWORD),
-        install_guest_tools=escape(_INSTALL_GUEST_TOOLS),
+        run_setup=escape(_RUN_SETUP),
     )
 
 
-def windows_answer(computer_name: str) -> bytes:
-    return _iso({"autounattend.xml": autounattend(computer_name)}, "UNATTEND")
+def windows_answer(computer_name: str, image_index: int) -> bytes:
+    return _iso({"autounattend.xml": autounattend(computer_name, image_index),
+                 "homecloud-setup.ps1": setup_ps1()}, "UNATTEND")
