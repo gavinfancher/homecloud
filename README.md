@@ -92,8 +92,7 @@ Dockerfile  the one image: the backend plus frontend/static (no build step for t
 backend/    the API and worker (FastAPI): app/, tests/, compose.yml for local dev
 frontend/   the pages: plain HTML, CSS and JS in static/ (pixels.js draws the pixel icons)
 deploy/     Kubernetes (k8s/) and the Argo CD Application (argocd/)
-infra/      the database setup (sql/), Proxmox host tweaks (proxmox/), and the retired
-            Cloudflare Tunnel's Terraform (terraform/, to destroy)
+infra/      the database setup (sql/) and Proxmox host tweaks (proxmox/)
 ```
 
 | Piece | Where |
