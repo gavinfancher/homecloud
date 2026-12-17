@@ -225,8 +225,9 @@ read-only on `local`.
 - **One replica.** If its worker node dies, the site is down until the pod is rescheduled (about
   70 seconds: 40 for the node to be marked unreachable, 30 of toleration). A deploy is a few
   seconds of downtime. Nothing in flight is lost: the worker resumes.
-- **No database backups.** Postgres (`postgres.ad.gavinf.com`) is one box shared with wishly and
-  easydocs, with no backups.
+- **One database box.** Postgres (`postgres.ad.gavinf.com`) is shared with wishly and easydocs.
+  It's backed up every hour to Cloudflare R2 (homelab `postgres/backup/`), but there's no standby,
+  so if the box is down, so is homecloud.
 - **No alerting.** A VM stuck in **failed** is only seen in the UI.
 - **One Windows admin password** for every Windows VM. Fine for throwaway lab VMs, but it should
   be generated per VM and shown once.
